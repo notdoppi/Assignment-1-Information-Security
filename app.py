@@ -1,8 +1,10 @@
 """Secure Private Data Vault - Flask application (application factory)."""
 from __future__ import annotations
 
+import base64
 import hmac
 import io
+import json
 import os
 import re
 import secrets
@@ -16,7 +18,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import db as dbm
-from uploads import CATEGORIES, UploadError, validate_upload
+from uploads import CATEGORIES, UploadError, _magic_ok, sanitize_filename, validate_upload
 from vault_crypto import ALGORITHMS, DecryptionError, Envelope, decrypt_bytes, encrypt_bytes
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
@@ -100,7 +102,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
-            "font-src https://cdn.jsdelivr.net https://fonts.gstatic.com; script-src 'self' https://cdn.jsdelivr.net; "
+            "font-src https://cdn.jsdelivr.net https://fonts.gstatic.com; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
             "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
         if "user_id" in session:
             resp.headers["Cache-Control"] = "no-store"
@@ -253,6 +255,180 @@ def create_app(test_config: dict | None = None) -> Flask:
             return redirect(url_for("dashboard"))
         flash(f"File berhasil diunggah dan dienkripsi dengan {', '.join(algos)}!", "success")
         return redirect(url_for("dashboard"))
+
+    @app.route("/save-personal-data", methods=["POST"])
+    @login_required
+    def save_personal_data():
+        nik = request.form.get("nik", "").strip()
+        nama = request.form.get("nama_lengkap", "").strip()
+        tempat_lahir = request.form.get("tempat_lahir", "").strip()
+        tanggal_lahir = request.form.get("tanggal_lahir", "").strip()
+        jenis_kelamin = request.form.get("jenis_kelamin", "").strip()
+        golongan_darah = request.form.get("golongan_darah", "-").strip()
+        alamat = request.form.get("alamat", "").strip()
+        rt_rw = request.form.get("rt_rw", "").strip()
+        kel_desa = request.form.get("kel_desa", "").strip()
+        kecamatan = request.form.get("kecamatan", "").strip()
+        kabupaten_kota = request.form.get("kabupaten_kota", "").strip()
+        provinsi = request.form.get("provinsi", "").strip()
+        agama = request.form.get("agama", "").strip()
+        status_perkawinan = request.form.get("status_perkawinan", "").strip()
+        pekerjaan = request.form.get("pekerjaan", "").strip()
+        kewarganegaraan = request.form.get("kewarganegaraan", "WNI").strip()
+        masa_berlaku = request.form.get("masa_berlaku", "SEUMUR HIDUP").strip()
+        nomor_asuransi = request.form.get("nomor_asuransi", "").strip()
+        jenis_asuransi = request.form.get("jenis_asuransi", "").strip()
+        algorithm = request.form.get("algorithm", "")
+        password = request.form.get("password", "")
+        return_to = request.form.get("return_to", "dashboard")
+
+        redirect_target = (url_for("category_view", category_key="id_card")
+                           if return_to == "category" else url_for("dashboard"))
+
+        if not nik or not nama or not password:
+            flash("Harap lengkapi NIK, Nama Lengkap, dan Password enkripsi!", "danger")
+            return redirect(redirect_target)
+
+        clean_nik = re.sub(r"\D", "", nik)
+        if len(clean_nik) < 8 or len(clean_nik) > 20:
+            flash("Nomor Induk Kependudukan (NIK) tidak valid (harus berupa 8-20 digit angka).", "danger")
+            return redirect(redirect_target)
+
+        if algorithm not in ALGORITHM_CHOICES:
+            flash("Algoritma tidak valid.", "danger")
+            return redirect(redirect_target)
+
+        if len(password) < MIN_PASSWORD or len(password) > 256:
+            flash(f"Password enkripsi minimal {MIN_PASSWORD} karakter.", "danger")
+            return redirect(redirect_target)
+
+        # Handle optional photo upload
+        foto_data_uri = None
+        foto_file = request.files.get("foto_ktp")
+        if foto_file and foto_file.filename:
+            foto_bytes = foto_file.read(5 * 1024 * 1024)
+            if len(foto_bytes) > 0:
+                ext = os.path.splitext(foto_file.filename)[1].lower()
+                if ext in (".jpg", ".jpeg", ".png") and _magic_ok(ext, foto_bytes[:32]):
+                    mime = "image/png" if ext == ".png" else "image/jpeg"
+                    b64 = base64.b64encode(foto_bytes).decode("ascii")
+                    foto_data_uri = f"data:{mime};base64,{b64}"
+
+        ktp_data = {
+            "record_type": "ktp_identity_insurance",
+            "nik": clean_nik,
+            "nama_lengkap": nama,
+            "tempat_lahir": tempat_lahir,
+            "tanggal_lahir": tanggal_lahir,
+            "jenis_kelamin": jenis_kelamin,
+            "golongan_darah": golongan_darah,
+            "alamat": {
+                "jalan": alamat,
+                "rt_rw": rt_rw,
+                "kel_desa": kel_desa,
+                "kecamatan": kecamatan,
+                "kabupaten_kota": kabupaten_kota,
+                "provinsi": provinsi,
+            },
+            "agama": agama,
+            "status_perkawinan": status_perkawinan,
+            "pekerjaan": pekerjaan,
+            "kewarganegaraan": kewarganegaraan,
+            "masa_berlaku": masa_berlaku,
+            "asuransi": {
+                "nomor_kartu": nomor_asuransi,
+                "penyedia": jenis_asuransi,
+            },
+            "foto_ktp": foto_data_uri,
+            "compliance": "UU No. 27 Tahun 2022 (UU PDP) & GDPR Art. 9 (Data Pribadi Spesifik)",
+            "encrypted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
+        raw_bytes = json.dumps(ktp_data, indent=2, ensure_ascii=False).encode("utf-8")
+        clean_nama_part = sanitize_filename(nama.replace(" ", "_"))
+        safe_name = f"KTP_{clean_nik}_{clean_nama_part}.json"
+        if len(safe_name) > 100:
+            safe_name = f"KTP_{clean_nik}.json"
+
+        algos = REQUIRED_TRIO if algorithm == "ALL" else (algorithm,)
+        group = uuid.uuid4().hex if algorithm == "ALL" else None
+        try:
+            with get_db() as conn:
+                for algo in algos:
+                    env = encrypt_bytes(raw_bytes, password, algo, app.config["KDF_ITERATIONS"])
+                    conn.execute(
+                        "INSERT INTO encrypted_files (user_id, group_id, original_filename, category, mime_type, "
+                        "algorithm, kdf_iterations, salt, iv, mac, plaintext_size, ciphertext_size, ciphertext) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (session["user_id"], group, safe_name, "id_card", "application/json", algo,
+                         env.kdf_iterations, env.salt, env.iv, env.mac, len(raw_bytes),
+                         len(env.ciphertext), env.ciphertext)
+                    )
+        except Exception:
+            app.logger.exception("personal data encryption/storage failure")
+            flash("Gagal mengenkripsi atau menyimpan data pribadi KTP.", "danger")
+            return redirect(redirect_target)
+
+        flash(f"Data pribadi KTP ({nama}) berhasil dienkripsi dengan {', '.join(algos)} dan disimpan aman ke vault!", "success")
+        return redirect(redirect_target)
+
+    @app.route("/decrypt-view/<int:file_id>", methods=["POST"])
+    @login_required
+    def decrypt_view(file_id: int):
+        row = owned_file_or_404(file_id)
+        password = request.form.get("password", "")
+        if not password:
+            return jsonify({"success": False, "message": "Password diperlukan untuk mendekripsi."}), 400
+
+        try:
+            env = Envelope(row["algorithm"], row["kdf_iterations"], bytes(row["salt"]), bytes(row["iv"]),
+                           bytes(row["ciphertext"]), bytes(row["mac"]))
+            plaintext = decrypt_bytes(env, password)
+            if len(plaintext) != row["plaintext_size"]:
+                raise DecryptionError("size mismatch")
+        except Exception:
+            return jsonify({"success": False, "message": "Password salah atau berkas terkorupsi!"}), 400
+
+        # Check if it is a JSON KTP record
+        if row["mime_type"] == "application/json" or row["original_filename"].lower().endswith(".json"):
+            try:
+                parsed = json.loads(plaintext.decode("utf-8"))
+                return jsonify({
+                    "success": True,
+                    "is_ktp": parsed.get("record_type") == "ktp_identity_insurance",
+                    "data": parsed,
+                    "filename": row["original_filename"],
+                    "algorithm": row["algorithm"],
+                    "category": row["category"],
+                    "uploaded_at": row["uploaded_at"],
+                })
+            except Exception:
+                pass
+
+        # Check if it is an image
+        if row["mime_type"] in ("image/png", "image/jpeg") or row["original_filename"].lower().endswith((".png", ".jpg", ".jpeg")):
+            b64 = base64.b64encode(plaintext).decode("ascii")
+            return jsonify({
+                "success": True,
+                "is_image": True,
+                "mime": row["mime_type"],
+                "data_uri": f"data:{row['mime_type']};base64,{b64}",
+                "filename": row["original_filename"],
+                "algorithm": row["algorithm"],
+                "uploaded_at": row["uploaded_at"],
+            })
+
+        # Other types (PDF, Office, etc.)
+        return jsonify({
+            "success": True,
+            "is_other": True,
+            "filename": row["original_filename"],
+            "algorithm": row["algorithm"],
+            "mime": row["mime_type"],
+            "size": len(plaintext),
+            "uploaded_at": row["uploaded_at"],
+            "message": "Berkas berhasil didekripsi utuh di memori."
+        })
 
     @app.route("/decrypt/<int:file_id>", methods=["POST"])
     @login_required
