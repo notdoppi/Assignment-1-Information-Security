@@ -11,14 +11,25 @@ CATEGORIES = {
 }
 # extension -> canonical MIME type, per category
 ALLOWED = {
-    "id_card": {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"},
+    "id_card": {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".json": "application/json",
+    },
     "document": {
         ".pdf": "application/pdf", ".doc": "application/msword",
         ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ".xls": "application/vnd.ms-excel",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     },
-    "video": {".mp4": "video/mp4"},
+    "video": {
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+    },
 }
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 class UploadError(ValueError):
@@ -51,6 +62,9 @@ def _magic_ok(ext: str, head: bytes) -> bool:
         return head[:4] == b"RIFF" and head[8:12] == b"AVI "
     if ext in (".webm", ".mkv"):
         return head.startswith(b"\x1aE\xdf\xa3")
+    if ext == ".json":
+        stripped = head.lstrip()
+        return stripped.startswith(b"{") or stripped.startswith(b"[")
     return False
 
 def validate_upload(filename: str, declared_mime: str | None, data: bytes,

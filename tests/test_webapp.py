@@ -384,5 +384,142 @@ class ErrorPages(Base):
         self.assertEqual(r.status_code, 500); self.assertNotIn(b"secret-internal-detail", r.data)
 
 
+class KTPPersonalDataTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.signup_login(self.c, "alice")
+
+    def test_category_id_card_renders_ktp_form(self):
+        r = self.c.get("/category/id_card")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("Formulir Data Pribadi (KTP &amp; Asuransi)", html)
+        self.assertIn("Nomor Induk Kependudukan (NIK)", html)
+        self.assertIn("UU No. 27/2022", html)
+
+    def test_save_personal_data_single_algo(self):
+        token = self.token(self.c, "/category/id_card")
+        r = self.c.post("/save-personal-data", data={
+            "csrf_token": token,
+            "nik": "3578012304950001",
+            "nama_lengkap": "Budi Santoso",
+            "tempat_lahir": "Surabaya",
+            "tanggal_lahir": "1995-04-23",
+            "jenis_kelamin": "LAKI-LAKI",
+            "golongan_darah": "O",
+            "alamat": "Jl. Teknik Kimia",
+            "rt_rw": "003/005",
+            "kel_desa": "Keputih",
+            "kecamatan": "Sukolilo",
+            "kabupaten_kota": "Surabaya",
+            "provinsi": "Jawa Timur",
+            "agama": "ISLAM",
+            "status_perkawinan": "BELUM KAWIN",
+            "pekerjaan": "Mahasiswa",
+            "kewarganegaraan": "WNI",
+            "masa_berlaku": "SEUMUR HIDUP",
+            "nomor_asuransi": "0001234567890",
+            "jenis_asuransi": "BPJS Kesehatan",
+            "algorithm": "AES-GCM",
+            "password": "encryption-pass-123",
+            "return_to": "category",
+        }, follow_redirects=True)
+        self.assertEqual(r.status_code, 200)
+        rows = self.rows("SELECT * FROM encrypted_files WHERE user_id = 1")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["category"], "id_card")
+        self.assertEqual(row["algorithm"], "AES-GCM")
+        self.assertIn("3578012304950001", row["original_filename"])
+        # Check ciphertext is not plaintext
+        self.assertNotIn(b"Budi Santoso", bytes(row["ciphertext"]))
+
+        # Decrypt via download
+        download_resp = self.c.post(f"/decrypt/{row['id']}", data={
+            "csrf_token": self.token(self.c, "/dashboard"),
+            "password": "encryption-pass-123",
+        })
+        self.assertEqual(download_resp.status_code, 200)
+        decrypted_json = json.loads(download_resp.data.decode("utf-8"))
+        self.assertEqual(decrypted_json["nik"], "3578012304950001")
+        self.assertEqual(decrypted_json["nama_lengkap"], "Budi Santoso")
+        self.assertEqual(decrypted_json["asuransi"]["nomor_kartu"], "0001234567890")
+
+    def test_save_personal_data_all_three_algorithms(self):
+        token = self.token(self.c, "/dashboard")
+        r = self.c.post("/save-personal-data", data={
+            "csrf_token": token,
+            "nik": "3171015509980002",
+            "nama_lengkap": "Siti Nurhaliza",
+            "tempat_lahir": "Jakarta",
+            "tanggal_lahir": "1998-09-15",
+            "jenis_kelamin": "PEREMPUAN",
+            "golongan_darah": "A",
+            "alamat": "Jl. Sudirman",
+            "rt_rw": "001/002",
+            "kel_desa": "Senayan",
+            "kecamatan": "Kebayoran Baru",
+            "kabupaten_kota": "Jakarta Selatan",
+            "provinsi": "DKI Jakarta",
+            "agama": "ISLAM",
+            "status_perkawinan": "KAWIN",
+            "pekerjaan": "Dokter",
+            "kewarganegaraan": "WNI",
+            "nomor_asuransi": "999888777",
+            "jenis_asuransi": "Prudential",
+            "algorithm": "ALL",
+            "password": "super-secret-password-1",
+            "return_to": "dashboard",
+        }, follow_redirects=True)
+        self.assertEqual(r.status_code, 200)
+        rows = self.rows("SELECT * FROM encrypted_files WHERE user_id = 1")
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["algorithm"] for r in rows}, {"AES-GCM", "DES-CBC", "RC4"})
+        self.assertEqual(len({r["group_id"] for r in rows}), 1)
+
+        for row in rows:
+            down = self.c.post(f"/decrypt/{row['id']}", data={
+                "csrf_token": self.token(self.c, "/dashboard"),
+                "password": "super-secret-password-1",
+            })
+            self.assertEqual(down.status_code, 200)
+            data = json.loads(down.data.decode("utf-8"))
+            self.assertEqual(data["nama_lengkap"], "Siti Nurhaliza")
+
+    def test_decrypt_view_endpoint(self):
+        token = self.token(self.c, "/dashboard")
+        self.c.post("/save-personal-data", data={
+            "csrf_token": token,
+            "nik": "3201010101010001",
+            "nama_lengkap": "Ahmad Dani",
+            "tempat_lahir": "Bandung",
+            "tanggal_lahir": "1990-01-01",
+            "jenis_kelamin": "LAKI-LAKI",
+            "algorithm": "AES-GCM",
+            "password": "my-view-pass-123",
+        })
+        row = self.rows()[0]
+
+        # Valid password
+        resp = self.c.post(f"/decrypt-view/{row['id']}", data={
+            "csrf_token": self.token(self.c, "/dashboard"),
+            "password": "my-view-pass-123",
+        })
+        self.assertEqual(resp.status_code, 200)
+        res_json = resp.get_json()
+        self.assertTrue(res_json["success"])
+        self.assertTrue(res_json["is_ktp"])
+        self.assertEqual(res_json["data"]["nik"], "3201010101010001")
+        self.assertEqual(res_json["data"]["nama_lengkap"], "Ahmad Dani")
+
+        # Wrong password
+        bad_resp = self.c.post(f"/decrypt-view/{row['id']}", data={
+            "csrf_token": self.token(self.c, "/dashboard"),
+            "password": "wrong-password-999",
+        })
+        self.assertEqual(bad_resp.status_code, 400)
+        self.assertFalse(bad_resp.get_json()["success"])
+
+
 if __name__ == "__main__":
     unittest.main()

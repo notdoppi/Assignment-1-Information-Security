@@ -29,6 +29,96 @@
     .auth-wrap{min-height:calc(100vh - 110px);display:flex;align-items:center;justify-content:center;padding:2rem 0}.auth-card{max-width:470px;width:100%;padding:clamp(1.5rem,4vw,2.6rem)}.auth-mark{width:58px;height:58px;margin:0 auto 1rem;border-radius:19px;background:var(--hv-mint);color:var(--hv-teal);display:flex;align-items:center;justify-content:center;font-size:1.65rem}
     .footer-note{color:#82989b;font-size:.78rem}.small-link{color:var(--hv-teal-dark);font-weight:700;text-decoration:none}.small-link:hover{text-decoration:underline}
     @media(max-width:767.98px){.brand-tag{display:none}.navbar .container{gap:.5rem}.nav-user{font-size:.8rem}.card{border-radius:16px}.table-responsive{border-radius:12px}.file-name{max-width:130px}}
+
+    /* Indonesian KTP Card Styling */
+    .ktp-card-wrap {
+      perspective: 1000px;
+    }
+    .ktp-card-ui {
+      background: linear-gradient(135deg, #a2d2df 0%, #c4e4eb 40%, #90c8d6 100%);
+      border: 2px solid #4a919e;
+      border-radius: 14px;
+      padding: 1.25rem 1.4rem;
+      box-shadow: 0 10px 28px rgba(24, 59, 67, 0.16);
+      color: #10343c;
+      font-family: 'Arial', sans-serif;
+      position: relative;
+    }
+    .ktp-watermark {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(-25deg);
+      font-size: 3.5rem;
+      font-weight: 900;
+      color: rgba(22, 125, 120, 0.08);
+      pointer-events: none;
+      white-space: nowrap;
+      text-transform: uppercase;
+      z-index: 1;
+    }
+    .ktp-header-ui {
+      text-align: center;
+      font-weight: 800;
+      font-size: 0.95rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      line-height: 1.25;
+      margin-bottom: 0.75rem;
+      border-bottom: 1.5px solid rgba(74, 145, 158, 0.45);
+      padding-bottom: 0.5rem;
+    }
+    .ktp-nik-box {
+      font-size: 1.22rem;
+      font-weight: 800;
+      letter-spacing: 2px;
+      font-family: 'Courier New', monospace;
+      color: #0c2b32;
+      margin-bottom: 0.6rem;
+    }
+    .ktp-table-data {
+      font-size: 0.81rem;
+      font-weight: 600;
+      line-height: 1.45;
+      position: relative;
+      z-index: 2;
+    }
+    .ktp-table-data td {
+      padding: 1.5px 4px;
+      vertical-align: top;
+    }
+    .ktp-photo-ui {
+      width: 125px;
+      height: 160px;
+      border: 2px solid #3d7984;
+      border-radius: 6px;
+      background: #356b76;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.12);
+      margin: 0 auto;
+    }
+    .ktp-insurance-ui {
+      background: rgba(255, 255, 255, 0.88);
+      border-left: 4px solid var(--hv-teal);
+      border-radius: 8px;
+      padding: 0.65rem 0.9rem;
+      margin-top: 0.9rem;
+      font-size: 0.83rem;
+      position: relative;
+      z-index: 2;
+    }
+    .ktp-badge-tag {
+      display: inline-block;
+      padding: 0.2rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.68rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
   </style>
 </head>
 <body>
@@ -57,5 +147,95 @@
   {% block content %}{% endblock %}
 </main>
 <footer class="container page-shell pb-4 text-center"><span class="footer-note"><i class="bi bi-shield-check me-1"></i>Your personal files, under your control. Educational project; not a medical service.</span></footer>
+<!-- Decrypt & View Modal -->
+<div class="modal fade" id="decryptViewModal" tabindex="-1" aria-labelledby="decryptViewModalLabel" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content border-0 shadow-lg" style="border-radius:18px;overflow:hidden">
+      <div class="modal-header text-white" style="background:var(--hv-teal)">
+        <h5 class="modal-title fw-bold" id="decryptViewModalLabel">
+          <i class="bi bi-shield-lock me-2"></i>Dekripsi &amp; Tinjau Data Pribadi
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+
+      <div class="modal-body p-4">
+        <!-- Password Step -->
+        <div id="decryptAuthSection">
+          <div class="text-center mb-3">
+            <div class="section-icon mx-auto mb-2" style="width:50px;height:50px">
+              <i class="bi bi-key-fill"></i>
+            </div>
+            <h6 class="fw-bold mb-1" id="decryptFileName">Berkas Terenkripsi</h6>
+            <p class="text-muted small">
+              Masukkan password enkripsi untuk mendekripsi data langsung di memori browser Anda.
+            </p>
+          </div>
+
+          <form id="decryptViewForm" onsubmit="handleDecryptViewSubmit(event)">
+            <input type="hidden" id="decryptTargetFileId" value="">
+            <input type="hidden" id="decryptCsrfToken" value="{{ csrf_token() }}">
+
+            <div class="mb-3">
+              <label for="decryptPasswordInput" class="form-label">Password Enkripsi Berkas</label>
+              <div class="input-group">
+                <input type="password" id="decryptPasswordInput" class="form-control"
+                       placeholder="Masukkan password yang digunakan saat mengenkripsi" required autocomplete="current-password">
+                <button type="button" class="btn btn-outline-secondary" onclick="togglePasswordVisibility('decryptPasswordInput')">
+                  <i class="bi bi-eye"></i>
+                </button>
+              </div>
+            </div>
+
+            <div id="decryptErrorMessage" class="alert alert-danger py-2 small d-none" role="alert"></div>
+
+            <div class="d-flex justify-content-end gap-2">
+              <button type="button" class="btn btn-light" data-bs-dismiss="modal">Batal</button>
+              <button type="submit" id="btnSubmitDecrypt" class="btn btn-primary-hv">
+                <i class="bi bi-unlock-fill me-1"></i>Dekripsi &amp; Tampilkan
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Result Step (Decrypted Content) -->
+        <div id="decryptResultSection" class="d-none">
+          <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
+            <div>
+              <span class="badge rounded-pill bg-success-subtle text-success border border-success-subtle px-3 py-1">
+                <i class="bi bi-check-circle-fill me-1"></i>Berhasil Didekripsi
+              </span>
+              <span class="ms-2 small text-muted" id="decryptedAlgoBadge"></span>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="resetDecryptModal()">
+              <i class="bi bi-arrow-left me-1"></i>Kunci Kembali
+            </button>
+          </div>
+
+          <div id="decryptedContentArea"></div>
+
+          <div class="mt-4 pt-3 border-top d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div class="small text-muted">
+              <i class="bi bi-shield-check me-1 text-success"></i>
+              Dilindungi UU No. 27/2022 (UU PDP) &amp; GDPR Art. 9
+            </div>
+            <div class="d-flex gap-2">
+              <form id="directDownloadForm" method="POST" action="" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="password" id="downloadPasswordPass">
+                <button type="submit" class="btn btn-sm btn-outline-hv">
+                  <i class="bi bi-download me-1"></i>Unduh Berkas
+                </button>
+              </form>
+              <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Tutup</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=4"></script>
 </body></html>
