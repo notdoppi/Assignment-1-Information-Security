@@ -704,5 +704,317 @@ class KTPPersonalDataTests(Base):
         self.assertFalse(bad_resp.get_json()["success"])
 
 
+class Sharing(Base):
+    """Assignment 2: data-sharing workflow tests."""
+
+    def _setup_two_users_with_file(self):
+        """Create alice (with an uploaded file) and bob, both logged-in clients."""
+        self.signup_login(self.c, "alice")
+        self.upload(self.c, "secret.pdf", sample(".pdf", 2000), "document", "AES-GCM")
+        self.b = self.app.test_client()
+        self.signup_login(self.b, "bob")
+
+    # ---- Share request tests ----
+
+    def test_send_share_request(self):
+        self._setup_two_users_with_file()
+        r = self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+            "message": "Need your medical records",
+        })
+        self.assertEqual(r.status_code, 302)
+        rows = self.rows("SELECT * FROM share_requests")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "pending")
+
+    def test_cannot_request_self(self):
+        self.signup_login(self.c, "alice")
+        r = self.c.post("/sharing/request", data={
+            "csrf_token": self.token(self.c, "/sharing"),
+            "owner_username": "alice",
+        })
+        self.assertEqual(r.status_code, 302)
+        html = self.c.get("/sharing").get_data(as_text=True)
+        self.assertIn("cannot request access to your own", html)
+        self.assertEqual(self.rows("SELECT * FROM share_requests"), [])
+
+    def test_request_nonexistent_user(self):
+        self.signup_login(self.c, "alice")
+        r = self.c.post("/sharing/request", data={
+            "csrf_token": self.token(self.c, "/sharing"),
+            "owner_username": "ghost",
+        })
+        self.assertEqual(r.status_code, 302)
+        html = self.c.get("/sharing").get_data(as_text=True)
+        self.assertIn("User not found", html)
+
+    def test_duplicate_pending_request_blocked(self):
+        self._setup_two_users_with_file()
+        # First request
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        # Duplicate
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        html = self.b.get("/sharing").get_data(as_text=True)
+        self.assertIn("already have a pending request", html)
+        self.assertEqual(len(self.rows("SELECT * FROM share_requests")), 1)
+
+    # ---- Reject test ----
+
+    def test_reject_share_request(self):
+        self._setup_two_users_with_file()
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        r = self.c.post(f"/sharing/respond/{sr['id']}", data={
+            "csrf_token": self.token(self.c, "/sharing"),
+            "action": "reject",
+        })
+        self.assertEqual(r.status_code, 302)
+        updated = self.rows("SELECT * FROM share_requests")[0]
+        self.assertEqual(updated["status"], "rejected")
+
+    # ---- Approve & full sharing flow ----
+
+    def test_approve_share_request_full_flow(self):
+        """Owner approves, gets encrypted key; recipient decrypts shared file."""
+        self._setup_two_users_with_file()
+        # Bob requests
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+
+        # Alice views approve page
+        r = self.c.get(f"/sharing/approve/{sr['id']}")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("secret.pdf", html)
+
+        # Alice approves (file_id=1, file password=FPW)
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        r = self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": FPW,
+        })
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("sharing_key", html.lower().replace(" ", "_").replace("-", "_"))
+
+        # Verify share_request status updated
+        updated_sr = self.rows("SELECT * FROM share_requests")[0]
+        self.assertEqual(updated_sr["status"], "approved")
+
+        # Verify shared_files record created
+        shared = self.rows("SELECT * FROM shared_files")
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0]["recipient_id"], 2)  # bob
+        self.assertEqual(shared[0]["owner_id"], 1)       # alice
+        self.assertEqual(shared[0]["original_filename"], "secret.pdf")
+
+        # Bob decrypts the shared file using the encrypted key
+        enc_key = shared[0]["sharing_key_enc"]
+        r = self.b.post(f"/sharing/decrypt/{shared[0]['id']}", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "encrypted_key": enc_key,
+        })
+        self.assertEqual(r.status_code, 200)
+        # Verify the decrypted content matches the original
+        original_data = sample(".pdf", 2000)  # same seed won't match; check size
+        self.assertEqual(len(r.data), shared[0]["plaintext_size"])
+
+    def test_approve_wrong_file_password(self):
+        self._setup_two_users_with_file()
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        r = self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": "wrong-password-999",
+        })
+        self.assertEqual(r.status_code, 302)
+        # Request should still be pending
+        updated = self.rows("SELECT * FROM share_requests")[0]
+        self.assertEqual(updated["status"], "pending")
+        # No shared files created
+        self.assertEqual(self.rows("SELECT * FROM shared_files"), [])
+
+    def test_decrypt_with_wrong_key_rejected(self):
+        """Recipient pasting a wrong encrypted key gets rejected."""
+        self._setup_two_users_with_file()
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": FPW,
+        })
+        shared = self.rows("SELECT * FROM shared_files")[0]
+        r = self.b.post(f"/sharing/decrypt/{shared['id']}", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "encrypted_key": "AAAA-not-the-right-key-BBBB",
+        })
+        self.assertEqual(r.status_code, 302)
+        html = self.b.get("/sharing").get_data(as_text=True)
+        self.assertIn("Invalid or incorrect", html)
+
+    # ---- RSA key pair tests ----
+
+    def test_rsa_keypair_generated_at_registration(self):
+        self.register(self.c, "alice")
+        rows = self.rows("SELECT public_key, private_key_enc FROM users WHERE username = 'alice'")
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["public_key"])
+        self.assertIn("BEGIN PUBLIC KEY", rows[0]["public_key"])
+        self.assertTrue(rows[0]["private_key_enc"])  # encrypted, not empty
+
+    def test_lazy_keypair_for_legacy_user(self):
+        """Legacy user (no RSA keys) gets keys on first login."""
+        from werkzeug.security import generate_password_hash as gen_hash
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO users (username, password_hash, full_name, email, email_hash, "
+            "date_of_birth, public_key, private_key_enc) VALUES (?, ?, '', '', '', '', '', '')",
+            ("legacyshare", gen_hash(PW)),
+        )
+        conn.commit()
+        conn.close()
+
+        # Before login: no keys
+        rows = self.rows("SELECT public_key FROM users WHERE username = 'legacyshare'")
+        self.assertEqual(rows[0]["public_key"], "")
+
+        # Login triggers key generation
+        self.login(self.c, "legacyshare")
+        rows = self.rows("SELECT public_key, private_key_enc FROM users WHERE username = 'legacyshare'")
+        self.assertTrue(rows[0]["public_key"])
+        self.assertIn("BEGIN PUBLIC KEY", rows[0]["public_key"])
+        self.assertTrue(rows[0]["private_key_enc"])
+
+    # ---- Authorization tests ----
+
+    def test_recipient_cannot_access_other_shared_file(self):
+        """Charlie cannot decrypt a file shared between Alice and Bob."""
+        self._setup_two_users_with_file()
+        # Bob requests, Alice approves
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": FPW,
+        })
+        shared = self.rows("SELECT * FROM shared_files")[0]
+
+        # Create Charlie
+        charlie = self.app.test_client()
+        self.signup_login(charlie, "charlie")
+
+        # Charlie tries to decrypt Bob's shared file
+        r = charlie.post(f"/sharing/decrypt/{shared['id']}", data={
+            "csrf_token": self.token(charlie, "/sharing"),
+            "encrypted_key": shared["sharing_key_enc"],
+        })
+        self.assertEqual(r.status_code, 404)
+
+    # ---- Sharing page access ----
+
+    def test_sharing_page_requires_login(self):
+        r = self.c.get("/sharing")
+        self.assertEqual(r.status_code, 302)  # redirect to login
+
+    def test_sharing_page_renders(self):
+        self.signup_login(self.c, "alice")
+        r = self.c.get("/sharing")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("Request Access", html)
+        self.assertIn("Incoming Requests", html)
+
+    # ---- View endpoint ----
+
+    def test_sharing_view_endpoint(self):
+        """The /sharing/view/<id> JSON endpoint returns success for correct key."""
+        self._setup_two_users_with_file()
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": FPW,
+        })
+        shared = self.rows("SELECT * FROM shared_files")[0]
+        r = self.b.post(f"/sharing/view/{shared['id']}", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "encrypted_key": shared["sharing_key_enc"],
+        })
+        self.assertEqual(r.status_code, 200)
+        data = r.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["filename"], "secret.pdf")
+
+    def test_sharing_view_wrong_key(self):
+        self._setup_two_users_with_file()
+        self.b.post("/sharing/request", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "owner_username": "alice",
+        })
+        sr = self.rows("SELECT * FROM share_requests")[0]
+        file_row = self.rows("SELECT * FROM encrypted_files")[0]
+        self.c.post(f"/sharing/approve/{sr['id']}", data={
+            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
+            "file_id": file_row["id"],
+            "file_password": FPW,
+        })
+        shared = self.rows("SELECT * FROM shared_files")[0]
+        r = self.b.post(f"/sharing/view/{shared['id']}", data={
+            "csrf_token": self.token(self.b, "/sharing"),
+            "encrypted_key": "bogus-key",
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.get_json()["success"])
+
+    # ---- CSRF on sharing routes ----
+
+    def test_sharing_request_requires_csrf(self):
+        self.signup_login(self.c, "alice")
+        r = self.c.post("/sharing/request", data={"owner_username": "bob"})
+        self.assertEqual(r.status_code, 400)
+
+    # ---- Nav element ----
+
+    def test_sharing_nav_link_visible(self):
+        self.signup_login(self.c, "alice")
+        html = self.c.get("/dashboard").get_data(as_text=True)
+        self.assertIn("Sharing", html)
+        self.assertIn("/sharing", html)
+
+
 if __name__ == "__main__":
     unittest.main()

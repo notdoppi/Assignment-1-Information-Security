@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Sharing Key · Health Vault{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-7">
+    <section class="card p-4">
+      <div class="card-header-clean">
+        <div class="section-icon" style="background:#e6f9f1;color:#1abc76"><i class="bi bi-check-circle-fill"></i></div>
+        <div>
+          <div class="eyebrow">Share Approved</div>
+          <h2 class="h5 fw-bold mb-0">Sharing key for <span style="color:var(--hv-teal)">{{ requester_name }}</span></h2>
+        </div>
+      </div>
+
+      <div class="p-3 rounded-3 mb-4 small" style="background:#f2f9f7;color:#55747a">
+        <i class="bi bi-file-earmark me-2" style="color:var(--hv-teal)"></i>
+        File shared: <strong>{{ filename }}</strong>
+      </div>
+
+      <div class="mb-3">
+        <label for="keyBox" class="form-label"><i class="bi bi-key-fill me-1 text-muted"></i>Encrypted sharing key (RSA-OAEP)</label>
+        <textarea id="keyBox" class="form-control" rows="5" readonly style="font-family:monospace;font-size:.75rem;background:#fafcfb;border-color:var(--hv-line)">{{ sharing_key_enc }}</textarea>
+      </div>
+
+      <button type="button" class="btn btn-primary-hv w-100 mb-3" onclick="navigator.clipboard.writeText(document.getElementById('keyBox').value).then(()=>{this.innerHTML='<i class=\'bi bi-check-lg me-2\'></i>Copied!';setTimeout(()=>this.innerHTML='<i class=\'bi bi-clipboard me-2\'></i>Copy to clipboard',2000)})">
+        <i class="bi bi-clipboard me-2"></i>Copy to clipboard
+      </button>
+
+      <div class="p-3 rounded-3 mb-4 small" style="background:#fff8f0;color:#8b6b2d">
+        <i class="bi bi-exclamation-triangle me-2"></i><strong>Important:</strong> Send this encrypted key to <strong>{{ requester_name }}</strong> via a secure external channel (e.g., email, WhatsApp). Only they can decrypt it with their private key. <strong>Do not share it publicly.</strong>
+      </div>
+
+      <a href="/sharing" class="btn btn-outline-hv w-100"><i class="bi bi-arrow-left me-2"></i>Back to Sharing Hub</a>
+    </section>
+  </div>
+</div>
+{% endblock %}

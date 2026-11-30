@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Data Sharing · Health Vault{% endblock %}
+{% block content %}
+<div class="row g-4">
+
+  <!-- ═══════════ Left column: Request Access + Outgoing ═══════════ -->
+  <div class="col-lg-6">
+
+    <!-- Send a Share Request -->
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean">
+        <div class="section-icon"><i class="bi bi-send"></i></div>
+        <div><div class="eyebrow">Request Access</div><h2 class="h5 fw-bold mb-0">Request someone's data</h2></div>
+      </div>
+      <form method="POST" action="/sharing/request">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="mb-3">
+          <label for="owner_username" class="form-label"><i class="bi bi-person me-1 text-muted"></i>Username of data owner</label>
+          <input id="owner_username" type="text" name="owner_username" class="form-control" placeholder="Enter their username" required>
+        </div>
+        <div class="mb-3">
+          <label for="message" class="form-label"><i class="bi bi-chat-text me-1 text-muted"></i>Message (optional)</label>
+          <textarea id="message" name="message" class="form-control" rows="2" placeholder="Explain why you need access…" maxlength="500"></textarea>
+        </div>
+        <button type="submit" class="btn btn-primary-hv w-100"><i class="bi bi-send me-2"></i>Send request</button>
+      </form>
+    </section>
+
+    <!-- My Outgoing Requests -->
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean">
+        <div class="section-icon"><i class="bi bi-arrow-up-right-circle"></i></div>
+        <div><div class="eyebrow">My Requests</div><h2 class="h5 fw-bold mb-0">Outgoing requests</h2></div>
+      </div>
+      {% if outgoing %}
+      <div class="table-responsive"><table class="table">
+        <thead><tr><th>To</th><th>Message</th><th>Status</th><th>Date</th></tr></thead>
+        <tbody>
+        {% for r in outgoing %}
+        <tr>
+          <td class="fw-bold">{{ r.owner_name }}</td>
+          <td class="small text-muted" style="max-width:200px;overflow-wrap:anywhere">{{ r.message or '—' }}</td>
+          <td>
+            {% if r.status == 'pending' %}<span class="badge bg-warning text-dark">Pending</span>
+            {% elif r.status == 'approved' %}<span class="badge bg-success">Approved</span>
+            {% else %}<span class="badge bg-secondary">Rejected</span>{% endif %}
+          </td>
+          <td class="small text-muted">{{ r.created_at[:10] }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <div class="empty-state"><div class="empty-icon"><i class="bi bi-arrow-up-right-circle"></i></div><p>No outgoing requests yet.</p></div>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- ═══════════ Right column: Incoming + Shared Files ═══════════ -->
+  <div class="col-lg-6">
+
+    <!-- Incoming Requests -->
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean">
+        <div class="section-icon" style="background:#fff0ee;color:var(--hv-coral)"><i class="bi bi-inbox"></i></div>
+        <div><div class="eyebrow">Incoming Requests</div><h2 class="h5 fw-bold mb-0">People requesting your data</h2></div>
+      </div>
+      {% if incoming %}
+      <div class="table-responsive"><table class="table">
+        <thead><tr><th>From</th><th>Message</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>
+        {% for r in incoming %}
+        <tr>
+          <td class="fw-bold">{{ r.requester_name }}</td>
+          <td class="small text-muted" style="max-width:180px;overflow-wrap:anywhere">{{ r.message or '—' }}</td>
+          <td>
+            {% if r.status == 'pending' %}<span class="badge bg-warning text-dark">Pending</span>
+            {% elif r.status == 'approved' %}<span class="badge bg-success">Approved</span>
+            {% else %}<span class="badge bg-secondary">Rejected</span>{% endif %}
+          </td>
+          <td>
+            {% if r.status == 'pending' %}
+            <div class="d-flex gap-1">
+              <a href="/sharing/approve/{{ r.id }}" class="btn btn-sm btn-primary-hv"><i class="bi bi-check-lg"></i></a>
+              <form method="POST" action="/sharing/respond/{{ r.id }}" class="d-inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="reject">
+                <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-x-lg"></i></button>
+              </form>
+            </div>
+            {% else %}
+            <span class="text-muted small">{{ r.responded_at[:10] if r.responded_at else '' }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <div class="empty-state"><div class="empty-icon" style="background:#fff0ee;color:var(--hv-coral)"><i class="bi bi-inbox"></i></div><p>No incoming requests.</p></div>
+      {% endif %}
+    </section>
+
+    <!-- Files Shared With Me -->
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean">
+        <div class="section-icon"><i class="bi bi-file-earmark-lock2"></i></div>
+        <div><div class="eyebrow">Shared With Me</div><h2 class="h5 fw-bold mb-0">Files you can access</h2></div>
+      </div>
+      {% if shared_with_me %}
+      {% for sf in shared_with_me %}
+      <div class="border rounded-3 p-3 mb-3">
+        <div class="d-flex justify-content-between align-items-start mb-2">
+          <div>
+            <span class="fw-bold">{{ sf.original_filename }}</span>
+            <span class="algorithm-badge ms-2">AES-256-GCM</span>
+          </div>
+          <span class="small text-muted">from <strong>{{ sf.owner_name }}</strong></span>
+        </div>
+        <form method="POST" action="/sharing/decrypt/{{ sf.id }}" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="mb-2">
+            <label class="form-label small"><i class="bi bi-key me-1"></i>Paste encrypted sharing key</label>
+            <textarea name="encrypted_key" class="form-control form-control-sm" rows="2" placeholder="Paste the base64 key you received…" required style="font-family:monospace;font-size:.75rem"></textarea>
+          </div>
+          <button type="submit" class="btn btn-sm btn-primary-hv"><i class="bi bi-download me-1"></i>Decrypt &amp; Download</button>
+        </form>
+      </div>
+      {% endfor %}
+      {% else %}
+      <div class="empty-state"><div class="empty-icon"><i class="bi bi-file-earmark-lock2"></i></div><p>No files shared with you yet.</p></div>
+      {% endif %}
+    </section>
+
+    <!-- Files I've Shared -->
+    {% if shared_by_me %}
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean">
+        <div class="section-icon"><i class="bi bi-share"></i></div>
+        <div><div class="eyebrow">My Shared Files</div><h2 class="h5 fw-bold mb-0">Files you've shared</h2></div>
+      </div>
+      <div class="table-responsive"><table class="table">
+        <thead><tr><th>File</th><th>Shared with</th><th>Date</th></tr></thead>
+        <tbody>
+        {% for sf in shared_by_me %}
+        <tr>
+          <td class="file-name fw-bold">{{ sf.original_filename }}</td>
+          <td>{{ sf.recipient_name }}</td>
+          <td class="small text-muted">{{ sf.created_at[:10] }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+    {% endif %}
+
+  </div>
+</div>
+{% endblock %}
