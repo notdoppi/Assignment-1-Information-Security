@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import io
 import json
@@ -10,6 +11,7 @@ import re
 import secrets
 import time
 import uuid
+from datetime import date, datetime
 from pathlib import Path
 
 from flask import (Flask, abort, flash, g, jsonify, redirect, render_template,
@@ -22,11 +24,68 @@ from uploads import CATEGORIES, UploadError, _magic_ok, sanitize_filename, valid
 from vault_crypto import ALGORITHMS, DecryptionError, Envelope, decrypt_bytes, encrypt_bytes
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}$")
 MIN_PASSWORD = 8
+MAX_PASSWORD = 256
+MAX_FULL_NAME = 128
 # What the user may pick in the form. "ALL" stores three independent copies.
 REQUIRED_TRIO = ("AES-GCM", "DES-CBC", "RC4")
 ALGORITHM_CHOICES = list(ALGORITHMS) + ["ALL"]
 _DUMMY_HASH = generate_password_hash("dummy-password-for-timing")
+
+
+# --------------- PII encryption helpers (AES-GCM, application-level key) ------
+
+def _pii_key() -> bytes:
+    """Return the 32-byte PII encryption key from the environment.
+
+    Falls back to SECRET_KEY when PII_ENCRYPTION_KEY is not set, so the
+    app works out of the box while still encouraging a separate key.
+    """
+    raw = os.environ.get("PII_ENCRYPTION_KEY") or os.environ.get("SECRET_KEY", "")
+    if not raw:
+        raise RuntimeError("Neither PII_ENCRYPTION_KEY nor SECRET_KEY is set.")
+    # Derive a fixed 32-byte key via SHA-256 so any length of env var works.
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _encrypt_pii(plaintext: str) -> str:
+    """Encrypt a PII string with AES-256-GCM.  Returns base64(nonce + ciphertext + tag)."""
+    if not plaintext:
+        return ""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    key = _pii_key()
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
+    return base64.b64encode(nonce + ct).decode("ascii")
+
+
+def _decrypt_pii(token: str) -> str:
+    """Decrypt a PII string previously encrypted by _encrypt_pii."""
+    if not token:
+        return ""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    key = _pii_key()
+    raw = base64.b64decode(token)
+    nonce, ct = raw[:12], raw[12:]
+    return AESGCM(key).decrypt(nonce, ct, None).decode("utf-8")
+
+
+def _email_hmac(email: str) -> str:
+    """Produce a deterministic HMAC-SHA256 hex digest for a normalised email.
+
+    This allows enforcing email uniqueness without storing the email in
+    plaintext.
+    """
+    if not email:
+        return ""
+    key = _pii_key()
+    return hmac.new(key, email.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _normalise_email(email: str) -> str:
+    """Lowercase and strip an email address."""
+    return email.strip().lower()
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -186,23 +245,92 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.route("/register", methods=["GET", "POST"])
     def register():
         if request.method == "POST":
+            # ---- gather & trim inputs ----
+            full_name = " ".join(request.form.get("full_name", "").split())   # collapse whitespace
+            email_raw = request.form.get("email", "").strip()
+            dob_raw = request.form.get("date_of_birth", "").strip()
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
-            if not USERNAME_RE.match(username):
-                flash("Username harus 3-32 karakter: huruf, angka, titik, garis bawah, atau strip.", "danger")
-            elif len(password) < MIN_PASSWORD or len(password) > 256:
-                flash(f"Password minimal {MIN_PASSWORD} karakter.", "danger")
+            confirm_password = request.form.get("confirm_password", "")
+
+            errors: list[str] = []
+
+            # ---- Full Name ----
+            if not full_name:
+                errors.append("Full name is required.")
+            elif len(full_name) > MAX_FULL_NAME:
+                errors.append(f"Full name must be at most {MAX_FULL_NAME} characters.")
+
+            # ---- Email ----
+            email_norm = _normalise_email(email_raw)
+            if not email_norm:
+                errors.append("Email address is required.")
+            elif not EMAIL_RE.match(email_norm):
+                errors.append("Please enter a valid email address.")
+
+            # ---- Date of Birth ----
+            dob_parsed: date | None = None
+            if not dob_raw:
+                errors.append("Date of birth is required.")
             else:
                 try:
-                    with get_db() as conn:
-                        conn.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)",
-                                     (username, generate_password_hash(password)))
-                except Exception:  # UNIQUE violation (sqlite3.IntegrityError)
-                    flash("Username sudah terdaftar!", "danger")
-                else:
-                    flash("Registrasi berhasil, silakan login.", "success")
-                    return redirect(url_for("login"))
-            return render_template("register.html"), 400
+                    dob_parsed = datetime.strptime(dob_raw, "%Y-%m-%d").date()
+                    if dob_parsed > date.today():
+                        errors.append("Date of birth cannot be in the future.")
+                except ValueError:
+                    errors.append("Date of birth must be a valid date (YYYY-MM-DD).")
+
+            # ---- Username ----
+            if not USERNAME_RE.match(username):
+                errors.append("Username must be 3-32 characters: letters, numbers, dots, underscores, or hyphens.")
+
+            # ---- Password ----
+            if len(password) < MIN_PASSWORD:
+                errors.append(f"Password must be at least {MIN_PASSWORD} characters.")
+            elif len(password) > MAX_PASSWORD:
+                errors.append(f"Password must be at most {MAX_PASSWORD} characters.")
+
+            # ---- Confirm Password ----
+            if password != confirm_password:
+                errors.append("Passwords do not match.")
+
+            if errors:
+                for e in errors:
+                    flash(e, "danger")
+                return render_template("register.html"), 400
+
+            # ---- Duplicate checks & insert ----
+            eh = _email_hmac(email_norm)
+            try:
+                with get_db() as conn:
+                    # Check username uniqueness (case-insensitive via COLLATE NOCASE)
+                    if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
+                        flash("Username is already taken.", "danger")
+                        return render_template("register.html"), 400
+                    # Check email uniqueness via HMAC hash
+                    if eh and conn.execute("SELECT 1 FROM users WHERE email_hash = ?", (eh,)).fetchone():
+                        flash("An account with this email address already exists.", "danger")
+                        return render_template("register.html"), 400
+
+                    conn.execute(
+                        "INSERT INTO users (full_name, email, email_hash, date_of_birth, username, password_hash) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            _encrypt_pii(full_name),
+                            _encrypt_pii(email_norm),
+                            eh,
+                            _encrypt_pii(dob_raw) if dob_raw else "",
+                            username,
+                            generate_password_hash(password),
+                        ),
+                    )
+            except Exception:
+                flash("Registration failed. Please try again.", "danger")
+                return render_template("register.html"), 400
+            else:
+                flash("Registration successful! Please sign in.", "success")
+                return redirect(url_for("login"))
+
         return render_template("register.html")
 
     @app.route("/dashboard", methods=["GET", "POST"])
@@ -227,7 +355,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         if algorithm not in ALGORITHM_CHOICES:
             flash("Algoritma tidak valid.", "danger")
             return redirect(url_for("dashboard"))
-        if len(password) < MIN_PASSWORD or len(password) > 256:
+        if len(password) < MIN_PASSWORD or len(password) > MAX_PASSWORD:
             flash(f"Password enkripsi minimal {MIN_PASSWORD} karakter.", "danger")
             return redirect(url_for("dashboard"))
         data = f.read(app.config["MAX_UPLOAD_BYTES"] + 1)
@@ -298,7 +426,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("Algoritma tidak valid.", "danger")
             return redirect(redirect_target)
 
-        if len(password) < MIN_PASSWORD or len(password) > 256:
+        if len(password) < MIN_PASSWORD or len(password) > MAX_PASSWORD:
             flash(f"Password enkripsi minimal {MIN_PASSWORD} karakter.", "danger")
             return redirect(redirect_target)
 

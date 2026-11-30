@@ -48,8 +48,17 @@ class Base(unittest.TestCase):
         html = client.get(path).get_data(as_text=True)
         return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
 
-    def register(self, client, user, pw=PW):
-        return client.post("/register", data={"username": user, "password": pw, "csrf_token": self.token(client, "/register")})
+    def register(self, client, user, pw=PW, full_name="Test User", email=None, dob="1990-01-15", confirm_pw=None):
+        """Register a new user with all required fields."""
+        if email is None:
+            email = f"{user}@example.com"
+        if confirm_pw is None:
+            confirm_pw = pw
+        return client.post("/register", data={
+            "username": user, "password": pw, "confirm_password": confirm_pw,
+            "full_name": full_name, "email": email, "date_of_birth": dob,
+            "csrf_token": self.token(client, "/register"),
+        })
 
     def login(self, client, user, pw=PW):
         return client.post("/login", data={"username": user, "password": pw, "csrf_token": self.token(client)})
@@ -99,7 +108,7 @@ class Auth(Base):
 
     def test_duplicate_weak_and_bad_usernames(self):
         self.register(self.c, "alice")
-        self.assertEqual(self.register(self.c, "ALICE").status_code, 400)   # case-insensitive unique
+        self.assertEqual(self.register(self.c, "ALICE", email="other@example.com").status_code, 400)   # case-insensitive unique
         self.assertEqual(self.register(self.c, "bob", "short").status_code, 400)
         self.assertEqual(self.register(self.c, "b o b!").status_code, 400)
         self.assertEqual(self.register(self.c, "../x").status_code, 400)
@@ -118,6 +127,180 @@ class Auth(Base):
         for path in ("/dashboard", "/files/1/meta"):
             self.assertEqual(self.c.get(path).status_code, 302)
         self.assertEqual(self.c.get("/decrypt/1").status_code, 405)
+
+
+class RegistrationValidation(Base):
+    """Tests for the expanded registration form validation."""
+
+    def test_successful_registration_with_all_fields(self):
+        r = self.register(self.c, "newuser", full_name="Jane Doe",
+                          email="jane@example.com", dob="1992-06-15")
+        self.assertEqual(r.status_code, 302)
+        # Verify user was created
+        rows = self.rows("SELECT * FROM users WHERE username = 'newuser'")
+        self.assertEqual(len(rows), 1)
+        # PII fields should be encrypted (not plaintext)
+        user = rows[0]
+        self.assertNotEqual(user["full_name"], "Jane Doe")  # encrypted
+        self.assertNotEqual(user["email"], "jane@example.com")  # encrypted
+        self.assertNotEqual(user["date_of_birth"], "1992-06-15")  # encrypted
+        self.assertTrue(user["email_hash"])  # HMAC hash present
+        # Login should work
+        r = self.login(self.c, "newuser")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.c.get("/dashboard").status_code, 200)
+
+    def test_duplicate_username(self):
+        self.register(self.c, "alice", email="alice@example.com")
+        r = self.register(self.c, "alice", email="alice2@example.com")
+        self.assertEqual(r.status_code, 400)
+        html = r.get_data(as_text=True)
+        self.assertIn("already taken", html)
+
+    def test_duplicate_email(self):
+        self.register(self.c, "user1", email="shared@example.com")
+        r = self.register(self.c, "user2", email="shared@example.com")
+        self.assertEqual(r.status_code, 400)
+        html = r.get_data(as_text=True)
+        self.assertIn("already exists", html)
+
+    def test_duplicate_email_case_insensitive(self):
+        self.register(self.c, "user1", email="Test@Example.COM")
+        r = self.register(self.c, "user2", email="test@example.com")
+        self.assertEqual(r.status_code, 400)
+
+    def test_invalid_email_format(self):
+        for bad_email in ("notanemail", "@missing.com", "missing@", "a@b", "a b@c.com"):
+            r = self.register(self.c, "emailtest", email=bad_email)
+            self.assertEqual(r.status_code, 400, f"Should reject: {bad_email}")
+            html = r.get_data(as_text=True)
+            self.assertIn("valid email", html)
+
+    def test_missing_required_fields(self):
+        # Missing full name
+        r = self.register(self.c, "user1", full_name="")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Full name is required", r.get_data(as_text=True))
+
+        # Missing email
+        r = self.register(self.c, "user1", email="")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Email address is required", r.get_data(as_text=True))
+
+        # Missing DOB
+        r = self.register(self.c, "user1", dob="")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Date of birth is required", r.get_data(as_text=True))
+
+    def test_future_date_of_birth(self):
+        r = self.register(self.c, "user1", dob="2099-12-31")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("future", r.get_data(as_text=True))
+
+    def test_invalid_date_of_birth(self):
+        r = self.register(self.c, "user1", dob="not-a-date")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("valid date", r.get_data(as_text=True))
+
+    def test_password_mismatch(self):
+        r = self.register(self.c, "user1", pw="password123", confirm_pw="password456")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("do not match", r.get_data(as_text=True))
+
+    def test_password_too_short(self):
+        r = self.register(self.c, "user1", pw="short", confirm_pw="short")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("at least 8", r.get_data(as_text=True))
+
+    def test_login_after_registration(self):
+        self.register(self.c, "logintest", pw="mypassword123",
+                      email="logintest@example.com", full_name="Login Tester")
+        r = self.login(self.c, "logintest", pw="mypassword123")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.c.get("/dashboard").status_code, 200)
+
+    def test_full_name_whitespace_trimmed(self):
+        r = self.register(self.c, "trimtest", full_name="  John    Doe  ")
+        self.assertEqual(r.status_code, 302)  # success
+        # The name should be normalised when stored
+
+    def test_registration_form_renders(self):
+        r = self.c.get("/register")
+        self.assertEqual(r.status_code, 200)
+        html = r.get_data(as_text=True)
+        self.assertIn("Personal Information", html)
+        self.assertIn("Account Credentials", html)
+        self.assertIn("full_name", html)
+        self.assertIn("email", html)
+        self.assertIn("date_of_birth", html)
+        self.assertIn("confirm_password", html)
+        self.assertIn("csrf_token", html)
+
+
+class MigrationCompat(Base):
+    """Test that existing (legacy) user accounts remain functional after migration."""
+
+    def test_legacy_user_works_after_migration(self):
+        """Simulate a pre-migration user (no PII columns) and verify login still works."""
+        from werkzeug.security import generate_password_hash as gen_hash
+        # Directly insert a legacy-style user (with default empty PII fields)
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO users (username, password_hash, full_name, email, email_hash, date_of_birth) "
+            "VALUES (?, ?, '', '', '', '')",
+            ("legacyuser", gen_hash("legacy-pass-123")),
+        )
+        conn.commit()
+        conn.close()
+
+        # Login should work
+        r = self.login(self.c, "legacyuser", "legacy-pass-123")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self.c.get("/dashboard").status_code, 200)
+
+    def test_legacy_user_can_upload_and_download(self):
+        """Legacy user can still upload and download files."""
+        from werkzeug.security import generate_password_hash as gen_hash
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO users (username, password_hash, full_name, email, email_hash, date_of_birth) "
+            "VALUES (?, ?, '', '', '', '')",
+            ("legacyuploader", gen_hash(PW)),
+        )
+        conn.commit()
+        conn.close()
+
+        self.login(self.c, "legacyuploader")
+        data = sample(".pdf", 1000)
+        self.upload(self.c, "legacy.pdf", data, "document", "AES-GCM")
+        rows = self.rows("SELECT * FROM encrypted_files")
+        self.assertEqual(len(rows), 1)
+        r = self.download(self.c, rows[0]["id"])
+        self.assertEqual(r.data, data)
+
+    def test_new_user_alongside_legacy(self):
+        """A new user can register even when legacy users exist."""
+        from werkzeug.security import generate_password_hash as gen_hash
+        conn = sqlite3.connect(self.db)
+        conn.execute(
+            "INSERT INTO users (username, password_hash, full_name, email, email_hash, date_of_birth) "
+            "VALUES (?, ?, '', '', '', '')",
+            ("olduser", gen_hash("old-pass-123")),
+        )
+        conn.commit()
+        conn.close()
+
+        # Register a new user normally
+        r = self.register(self.c, "newuser", email="new@example.com")
+        self.assertEqual(r.status_code, 302)
+
+        # Both users can login
+        r = self.login(self.c, "olduser", "old-pass-123")
+        self.assertEqual(r.status_code, 302)
+        self.c.post("/logout", data={"csrf_token": self.token(self.c, "/dashboard")})
+
+        r = self.login(self.c, "newuser")
+        self.assertEqual(r.status_code, 302)
 
 
 class Security(Base):

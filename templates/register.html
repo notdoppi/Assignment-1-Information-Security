@@ -1,14 +1,96 @@
 {% extends "base.html" %}
 {% block title %}Create account · Health Vault{% endblock %}
 {% block content %}
-<div class="auth-wrap"><section class="card auth-card">
-  <div class="text-center mb-4"><div class="auth-mark"><i class="bi bi-person-lock"></i></div><div class="eyebrow mb-2">Start your private space</div><h1 class="h3 fw-bold mb-2">Create your account</h1><p class="text-muted mb-0">Set up a personal vault for your health-related files.</p></div>
-  <form method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <div class="mb-3"><label for="username" class="form-label">Username</label><input id="username" type="text" name="username" class="form-control" placeholder="Choose a username" autocomplete="username" required></div>
-    <div class="mb-3"><label for="password" class="form-label">Account password</label><input id="password" type="password" name="password" class="form-control" placeholder="At least 8 characters" autocomplete="new-password" required minlength="8"></div>
-    <div class="p-3 rounded-3 mb-4 small" style="background:#f2f9f7;color:#55747a"><i class="bi bi-shield-check me-2" style="color:var(--hv-teal)"></i>Your stored files are encrypted. Use a separate, memorable file password when saving each file. This educational app is a personal storage tool, not a medical service.</div>
-    <button type="submit" class="btn btn-primary-hv w-100 mb-3"><i class="bi bi-person-plus me-2"></i>Create account</button>
-  </form>
-  <p class="text-center small text-muted mb-0">Already have an account? <a href="/login" class="small-link">Sign in</a></p>
-</section></div>
+<div class="auth-wrap" style="align-items:flex-start;padding-top:clamp(1.5rem,4vw,3rem)">
+  <section class="card auth-card" style="max-width:540px">
+    <!-- Header -->
+    <div class="text-center mb-4">
+      <div class="auth-mark"><i class="bi bi-person-lock"></i></div>
+      <div class="eyebrow mb-2">Start your private space</div>
+      <h1 class="h3 fw-bold mb-2">Create your account</h1>
+      <p class="text-muted mb-0">Set up a personal vault for your health-related files.</p>
+    </div>
+
+    <form method="POST" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+      <!-- ═══════════════ Section 1: Personal Information ═══════════════ -->
+      <div class="mb-4">
+        <div class="d-flex align-items-center gap-2 mb-3 pb-2" style="border-bottom:1px solid var(--hv-line)">
+          <span class="section-icon" style="width:34px;height:34px;flex:0 0 34px;border-radius:10px;font-size:.95rem"><i class="bi bi-person-vcard"></i></span>
+          <span class="fw-bold" style="font-size:.88rem;color:var(--hv-ink)">Personal Information</span>
+        </div>
+
+        <!-- Full Name -->
+        <div class="mb-3">
+          <label for="full_name" class="form-label"><i class="bi bi-person me-1 text-muted"></i>Full Name</label>
+          <input id="full_name" type="text" name="full_name" class="form-control" placeholder="Enter your full name" autocomplete="name" required maxlength="128" value="{{ request.form.get('full_name', '') }}">
+        </div>
+
+        <!-- Email -->
+        <div class="mb-3">
+          <label for="email" class="form-label"><i class="bi bi-envelope me-1 text-muted"></i>Email Address</label>
+          <input id="email" type="email" name="email" class="form-control" placeholder="you@example.com" autocomplete="email" required value="{{ request.form.get('email', '') }}">
+        </div>
+
+        <!-- Date of Birth -->
+        <div class="mb-3">
+          <label for="date_of_birth" class="form-label"><i class="bi bi-calendar-event me-1 text-muted"></i>Date of Birth</label>
+          <input id="date_of_birth" type="date" name="date_of_birth" class="form-control" required value="{{ request.form.get('date_of_birth', '') }}">
+        </div>
+      </div>
+
+      <!-- ═══════════════ Section 2: Account Credentials ═══════════════ -->
+      <div class="mb-4">
+        <div class="d-flex align-items-center gap-2 mb-3 pb-2" style="border-bottom:1px solid var(--hv-line)">
+          <span class="section-icon" style="width:34px;height:34px;flex:0 0 34px;border-radius:10px;font-size:.95rem"><i class="bi bi-shield-lock"></i></span>
+          <span class="fw-bold" style="font-size:.88rem;color:var(--hv-ink)">Account Credentials</span>
+        </div>
+
+        <!-- Username -->
+        <div class="mb-3">
+          <label for="username" class="form-label"><i class="bi bi-at me-1 text-muted"></i>Username</label>
+          <input id="username" type="text" name="username" class="form-control" placeholder="Choose a username (3-32 characters)" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]{3,32}" value="{{ request.form.get('username', '') }}">
+          <div class="form-text" style="font-size:.74rem">Letters, numbers, dots, underscores, or hyphens.</div>
+        </div>
+
+        <!-- Password -->
+        <div class="mb-3">
+          <label for="password" class="form-label"><i class="bi bi-key me-1 text-muted"></i>Password</label>
+          <div class="input-group">
+            <input id="password" type="password" name="password" class="form-control" placeholder="At least 8 characters" autocomplete="new-password" required minlength="8" style="border-radius:11px 0 0 11px">
+            <button type="button" class="btn btn-outline-secondary" onclick="togglePw('password')" tabindex="-1" aria-label="Toggle password visibility" style="border-radius:0 11px 11px 0;border-color:#d4e3e0"><i class="bi bi-eye" id="password-eye"></i></button>
+          </div>
+        </div>
+
+        <!-- Confirm Password -->
+        <div class="mb-3">
+          <label for="confirm_password" class="form-label"><i class="bi bi-key-fill me-1 text-muted"></i>Confirm Password</label>
+          <div class="input-group">
+            <input id="confirm_password" type="password" name="confirm_password" class="form-control" placeholder="Re-enter your password" autocomplete="new-password" required minlength="8" style="border-radius:11px 0 0 11px">
+            <button type="button" class="btn btn-outline-secondary" onclick="togglePw('confirm_password')" tabindex="-1" aria-label="Toggle confirm password visibility" style="border-radius:0 11px 11px 0;border-color:#d4e3e0"><i class="bi bi-eye" id="confirm_password-eye"></i></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Privacy notice -->
+      <div class="p-3 rounded-3 mb-4 small" style="background:#f2f9f7;color:#55747a">
+        <i class="bi bi-shield-check me-2" style="color:var(--hv-teal)"></i>Your personal information is encrypted at rest using AES-256-GCM. Stored files are encrypted separately with a password you choose when saving each file. This educational app is a personal storage tool, not a medical service.
+      </div>
+
+      <button type="submit" class="btn btn-primary-hv w-100 mb-3"><i class="bi bi-person-plus me-2"></i>Create account</button>
+    </form>
+
+    <p class="text-center small text-muted mb-0">Already have an account? <a href="/login" class="small-link">Sign in</a></p>
+  </section>
+</div>
+
+<script>
+function togglePw(id){
+  const inp=document.getElementById(id);
+  const icon=document.getElementById(id+'-eye');
+  if(inp.type==='password'){inp.type='text';icon.classList.replace('bi-eye','bi-eye-slash');}
+  else{inp.type='password';icon.classList.replace('bi-eye-slash','bi-eye');}
+}
+</script>
 {% endblock %}

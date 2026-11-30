@@ -1,6 +1,10 @@
 -- Encrypted bytes live INSIDE the database (BLOB). Only ciphertext is stored.
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name     TEXT    NOT NULL DEFAULT '',            -- encrypted (AES-GCM, app-level key)
+    email         TEXT    NOT NULL DEFAULT '',            -- encrypted; email_hash stores HMAC for uniqueness
+    email_hash    TEXT    NOT NULL DEFAULT '',            -- HMAC-SHA256 of normalised email ('' for legacy)
+    date_of_birth TEXT    NOT NULL DEFAULT '',            -- encrypted
     username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT    NOT NULL,          -- Werkzeug salted hash, never the password
     created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
