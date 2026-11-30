@@ -97,11 +97,11 @@
   },
   "same_key_fresh_random_iv_twice": {
     "AES-GCM": {
-      "bit_difference_fraction": 0.5009,
+      "bit_difference_fraction": 0.5052,
       "identical": false
     },
     "DES-CBC": {
-      "bit_difference_fraction": 0.5006,
+      "bit_difference_fraction": 0.5016,
       "identical": false
     },
     "RC4": {
