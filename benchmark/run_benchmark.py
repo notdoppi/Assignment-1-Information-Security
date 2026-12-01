@@ -104,11 +104,13 @@ def bench_app_download(files: list[Path], algos: list[str], trials: int, log) ->
     from uploads import ALLOWED
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
-        app = create_app(dict(SECRET_KEY="bench-secret", DATABASE_PATH=os.path.join(tmp, "b.db"), SESSION_COOKIE_SECURE=False,
+        app = create_app(dict(SECRET_KEY="bench-secret", PII_ENCRYPTION_KEY="bench-pii-key-0123456789abcdef0123", DATABASE_PATH=os.path.join(tmp, "b.db"), SESSION_COOKIE_SECURE=False,
                               KDF_ITERATIONS=int(os.environ.get("KDF_ITERATIONS", "600000")), MAX_UPLOAD_BYTES=200 * 1024 * 1024))
         c = app.test_client()
         tok = lambda p: re.search(r'name="csrf_token" value="([^"]+)"', c.get(p).get_data(as_text=True)).group(1)
-        c.post("/register", data=dict(username="bench", password="bench-account-pw", csrf_token=tok("/register")))
+        c.post("/register", data=dict(username="bench", password="bench-account-pw", confirm_password="bench-account-pw",
+                                      full_name="Bench User", email="bench@example.com", date_of_birth="1990-01-01",
+                                      csrf_token=tok("/register")))
         c.post("/login", data=dict(username="bench", password="bench-account-pw", csrf_token=tok("/login")))
         import io
         for f in files:

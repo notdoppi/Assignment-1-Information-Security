@@ -1,14 +1,15 @@
 -- Encrypted bytes live INSIDE the database (BLOB). Only ciphertext is stored.
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    full_name     TEXT    NOT NULL DEFAULT '',            -- encrypted (AES-GCM, app-level key)
+    full_name     TEXT    NOT NULL DEFAULT '',            -- encrypted (AES-GCM, PII subkey, key ID 'v2:')
     email         TEXT    NOT NULL DEFAULT '',            -- encrypted; email_hash stores HMAC for uniqueness
     email_hash    TEXT    NOT NULL DEFAULT '',            -- HMAC-SHA256 of normalised email ('' for legacy)
     date_of_birth TEXT    NOT NULL DEFAULT '',            -- encrypted
     username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT    NOT NULL,          -- Werkzeug salted hash, never the password
     public_key    TEXT    NOT NULL DEFAULT '',            -- RSA-2048 public key PEM (for sharing)
-    private_key_enc TEXT  NOT NULL DEFAULT '',            -- RSA private key encrypted with PII key
+    private_key_enc TEXT  NOT NULL DEFAULT '',            -- RSA private key wrapped with a KEK derived from the
+                                                          -- user's login password (pwkek-v1$iter$salt$blob)
     created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE TABLE IF NOT EXISTS encrypted_files (
@@ -54,9 +55,11 @@ CREATE TABLE IF NOT EXISTS shared_files (
     mime_type         TEXT    NOT NULL,
     category          TEXT    NOT NULL,
     sharing_key_enc   TEXT    NOT NULL,       -- sharing key encrypted with recipient RSA pub key (base64)
-    sharing_key_stored TEXT   NOT NULL,       -- sharing key encrypted with PII key (secure server storage)
     encrypted_content BLOB   NOT NULL,        -- file re-encrypted with AES-256-GCM sharing key (nonce||ct)
     plaintext_size    INTEGER NOT NULL,
+    format_version    INTEGER NOT NULL DEFAULT 2,  -- 2 = GCM blob bound to owner|recipient|file|request (AAD)
+    expires_at        TEXT,                   -- optional UTC expiry (ISO 8601); NULL = no expiry
+    revoked_at        TEXT,                   -- set when the owner revokes; ciphertext and key are wiped
     created_at        TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_shared_recipient ON shared_files(recipient_id);

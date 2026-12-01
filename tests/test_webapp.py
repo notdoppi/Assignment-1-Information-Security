@@ -36,6 +36,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.db = os.path.join(self.tmp, "t.db")
         self.cfg = dict(SECRET_KEY="test-secret-key-not-real", DATABASE_PATH=self.db, KDF_ITERATIONS=1000,
+                        PII_ENCRYPTION_KEY="test-pii-key-not-real-0123456789abcdef",
                         SESSION_COOKIE_SECURE=False, TESTING=True, MAX_UPLOAD_BYTES=2 * 1024 * 1024)
         self.app = create_app(self.cfg)
         self.c = self.app.test_client()
@@ -747,7 +748,10 @@ class Sharing(Base):
         })
         self.assertEqual(r.status_code, 302)
         html = self.c.get("/sharing").get_data(as_text=True)
-        self.assertIn("User not found", html)
+        # Same message as for a real user: no username enumeration
+        self.assertIn("If that user exists", html)
+        self.assertNotIn("not found", html.lower())
+        self.assertEqual(self.rows("SELECT * FROM share_requests"), [])
 
     def test_duplicate_pending_request_blocked(self):
         self._setup_two_users_with_file()
@@ -762,7 +766,7 @@ class Sharing(Base):
             "owner_username": "alice",
         })
         html = self.b.get("/sharing").get_data(as_text=True)
-        self.assertIn("already have a pending request", html)
+        self.assertIn("If that user exists", html)
         self.assertEqual(len(self.rows("SELECT * FROM share_requests")), 1)
 
     # ---- Reject test ----
@@ -827,6 +831,7 @@ class Sharing(Base):
         r = self.b.post(f"/sharing/decrypt/{shared[0]['id']}", data={
             "csrf_token": self.token(self.b, "/sharing"),
             "encrypted_key": enc_key,
+            "account_password": PW,
         })
         self.assertEqual(r.status_code, 200)
         # Verify the decrypted content matches the original
@@ -871,10 +876,11 @@ class Sharing(Base):
         r = self.b.post(f"/sharing/decrypt/{shared['id']}", data={
             "csrf_token": self.token(self.b, "/sharing"),
             "encrypted_key": "AAAA-not-the-right-key-BBBB",
+            "account_password": PW,
         })
         self.assertEqual(r.status_code, 302)
         html = self.b.get("/sharing").get_data(as_text=True)
-        self.assertIn("Invalid or incorrect", html)
+        self.assertIn("Invalid sharing key", html)
 
     # ---- RSA key pair tests ----
 
@@ -936,6 +942,7 @@ class Sharing(Base):
         r = charlie.post(f"/sharing/decrypt/{shared['id']}", data={
             "csrf_token": self.token(charlie, "/sharing"),
             "encrypted_key": shared["sharing_key_enc"],
+            "account_password": PW,
         })
         self.assertEqual(r.status_code, 404)
 
@@ -953,52 +960,12 @@ class Sharing(Base):
         self.assertIn("Request Access", html)
         self.assertIn("Incoming Requests", html)
 
-    # ---- View endpoint ----
+    # ---- View endpoint (removed: it decrypted but never returned the content) ----
 
-    def test_sharing_view_endpoint(self):
-        """The /sharing/view/<id> JSON endpoint returns success for correct key."""
-        self._setup_two_users_with_file()
-        self.b.post("/sharing/request", data={
-            "csrf_token": self.token(self.b, "/sharing"),
-            "owner_username": "alice",
-        })
-        sr = self.rows("SELECT * FROM share_requests")[0]
-        file_row = self.rows("SELECT * FROM encrypted_files")[0]
-        self.c.post(f"/sharing/approve/{sr['id']}", data={
-            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
-            "file_id": file_row["id"],
-            "file_password": FPW,
-        })
-        shared = self.rows("SELECT * FROM shared_files")[0]
-        r = self.b.post(f"/sharing/view/{shared['id']}", data={
-            "csrf_token": self.token(self.b, "/sharing"),
-            "encrypted_key": shared["sharing_key_enc"],
-        })
-        self.assertEqual(r.status_code, 200)
-        data = r.get_json()
-        self.assertTrue(data["success"])
-        self.assertEqual(data["filename"], "secret.pdf")
-
-    def test_sharing_view_wrong_key(self):
-        self._setup_two_users_with_file()
-        self.b.post("/sharing/request", data={
-            "csrf_token": self.token(self.b, "/sharing"),
-            "owner_username": "alice",
-        })
-        sr = self.rows("SELECT * FROM share_requests")[0]
-        file_row = self.rows("SELECT * FROM encrypted_files")[0]
-        self.c.post(f"/sharing/approve/{sr['id']}", data={
-            "csrf_token": self.token(self.c, f"/sharing/approve/{sr['id']}"),
-            "file_id": file_row["id"],
-            "file_password": FPW,
-        })
-        shared = self.rows("SELECT * FROM shared_files")[0]
-        r = self.b.post(f"/sharing/view/{shared['id']}", data={
-            "csrf_token": self.token(self.b, "/sharing"),
-            "encrypted_key": "bogus-key",
-        })
-        self.assertEqual(r.status_code, 400)
-        self.assertFalse(r.get_json()["success"])
+    def test_sharing_view_endpoint_removed(self):
+        self.signup_login(self.c, "alice")
+        r = self.c.post("/sharing/view/1", data={"csrf_token": self.token(self.c, "/sharing")})
+        self.assertIn(r.status_code, (404, 405))
 
     # ---- CSRF on sharing routes ----
 

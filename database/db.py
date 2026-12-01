@@ -83,14 +83,33 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 mime_type         TEXT    NOT NULL,
                 category          TEXT    NOT NULL,
                 sharing_key_enc   TEXT    NOT NULL,
-                sharing_key_stored TEXT   NOT NULL,
                 encrypted_content BLOB   NOT NULL,
                 plaintext_size    INTEGER NOT NULL,
+                format_version    INTEGER NOT NULL DEFAULT 2,
+                expires_at        TEXT,
+                revoked_at        TEXT,
                 created_at        TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
             );
             CREATE INDEX idx_shared_recipient ON shared_files(recipient_id);
             CREATE INDEX idx_shared_owner ON shared_files(owner_id);
         """)
+
+
+    # --- Key-storage hardening ---
+    # Existing rows were encrypted without AAD, so they keep format_version 1.
+    if not _column_exists(conn, "shared_files", "format_version"):
+        conn.execute("ALTER TABLE shared_files ADD COLUMN format_version INTEGER NOT NULL DEFAULT 1")
+    if not _column_exists(conn, "shared_files", "expires_at"):
+        conn.execute("ALTER TABLE shared_files ADD COLUMN expires_at TEXT")
+    if not _column_exists(conn, "shared_files", "revoked_at"):
+        conn.execute("ALTER TABLE shared_files ADD COLUMN revoked_at TEXT")
+    # sharing_key_stored kept a server-decryptable copy of every sharing key and
+    # was never read. Drop it (SQLite >= 3.35); on older SQLite, wipe the values.
+    if _column_exists(conn, "shared_files", "sharing_key_stored"):
+        try:
+            conn.execute("ALTER TABLE shared_files DROP COLUMN sharing_key_stored")
+        except sqlite3.OperationalError:
+            conn.execute("UPDATE shared_files SET sharing_key_stored = ''")
 
 
 def init_db(path: str) -> None:

@@ -14,7 +14,7 @@ import uuid
 from datetime import date, datetime
 from pathlib import Path
 
-from flask import (Flask, abort, flash, g, jsonify, redirect, render_template,
+from flask import (Flask, abort, current_app, flash, g, jsonify, redirect, render_template,
                    request, send_file, session, url_for)
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -22,6 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from database import db as dbm
 from uploads import CATEGORIES, UploadError, _magic_ok, sanitize_filename, validate_upload
 from vault_crypto import ALGORITHMS, DecryptionError, Envelope, decrypt_bytes, encrypt_bytes
+from vault_crypto import keys as vk
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
 EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}$")
@@ -34,54 +35,35 @@ ALGORITHM_CHOICES = list(ALGORITHMS) + ["ALL"]
 _DUMMY_HASH = generate_password_hash("dummy-password-for-timing")
 
 
-# --------------- PII encryption helpers (AES-GCM, application-level key) ------
-
-def _pii_key() -> bytes:
-    """Return the 32-byte PII encryption key from the environment.
-
-    Falls back to SECRET_KEY when PII_ENCRYPTION_KEY is not set, so the
-    app works out of the box while still encouraging a separate key.
-    """
-    raw = os.environ.get("PII_ENCRYPTION_KEY") or os.environ.get("SECRET_KEY", "")
-    if not raw:
-        raise RuntimeError("Neither PII_ENCRYPTION_KEY nor SECRET_KEY is set.")
-    # Derive a fixed 32-byte key via SHA-256 so any length of env var works.
-    return hashlib.sha256(raw.encode("utf-8")).digest()
+# --------------- PII encryption helpers (key separation, see vault_crypto/keys.py) ------
+SHARE_REQUEST_LIMIT = 10          # share requests per user ...
+SHARE_REQUEST_WINDOW = 3600       # ... per hour
+SHARE_EXPIRY_CHOICES = {"": None, "1": 1, "7": 7, "30": 30}  # days
 
 
-def _encrypt_pii(plaintext: str) -> str:
-    """Encrypt a PII string with AES-256-GCM.  Returns base64(nonce + ciphertext + tag)."""
-    if not plaintext:
-        return ""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    key = _pii_key()
-    nonce = os.urandom(12)
-    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), None)
-    return base64.b64encode(nonce + ct).decode("ascii")
+def _pii_raw() -> str:
+    return current_app.config["PII_ENCRYPTION_KEY"]
 
 
-def _decrypt_pii(token: str) -> str:
-    """Decrypt a PII string previously encrypted by _encrypt_pii."""
-    if not token:
-        return ""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    key = _pii_key()
-    raw = base64.b64decode(token)
-    nonce, ct = raw[:12], raw[12:]
-    return AESGCM(key).decrypt(nonce, ct, None).decode("utf-8")
+def _encrypt_pii(plaintext: str, field: str) -> str:
+    return vk.encrypt_pii(_pii_raw(), plaintext, field)
+
+
+def _decrypt_pii(token: str, field: str) -> str:
+    return vk.decrypt_pii(_pii_raw(), token, field)
 
 
 def _email_hmac(email: str) -> str:
-    """Produce a deterministic HMAC-SHA256 hex digest for a normalised email."""
-    if not email:
-        return ""
-    key = _pii_key()
-    return hmac.new(key, email.strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+    return vk.email_index(_pii_raw(), email)
 
 
 def _normalise_email(email: str) -> str:
     """Lowercase and strip an email address."""
     return email.strip().lower()
+
+
+def _utcnow() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
 # --------------- RSA key management (for data sharing) ------
@@ -101,14 +83,11 @@ def _generate_rsa_keypair() -> tuple[str, str]:
     return pub_pem, priv_pem
 
 
-def _store_keypair_for_user(conn, user_id: int) -> None:
-    """Generate and store an RSA key pair for a user who doesn't have one."""
+def _new_wrapped_keypair(password: str) -> tuple[str, str]:
+    """(public_pem, private key wrapped under a KEK derived from the login password)."""
     pub_pem, priv_pem = _generate_rsa_keypair()
-    priv_enc = _encrypt_pii(priv_pem)
-    conn.execute(
-        "UPDATE users SET public_key = ?, private_key_enc = ? WHERE id = ?",
-        (pub_pem, priv_enc, user_id),
-    )
+    wrapped = vk.wrap_private_key(priv_pem, password, pub_pem, current_app.config["KDF_ITERATIONS"])
+    return pub_pem, wrapped
 
 
 def _load_public_key(pem: str):
@@ -117,11 +96,10 @@ def _load_public_key(pem: str):
     return load_pem_public_key(pem.encode("ascii"))
 
 
-def _load_private_key(user_row):
-    """Load and decrypt a user's RSA private key."""
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
-    priv_pem = _decrypt_pii(user_row["private_key_enc"])
-    return load_pem_private_key(priv_pem.encode("ascii"), password=None)
+def _load_private_key(user_row, password: str):
+    """Unwrap a user's RSA private key with their login password.
+    The server cannot do this on its own: it never stores the password."""
+    return vk.unwrap_private_key(user_row["private_key_enc"], password, user_row["public_key"])
 
 
 def _rsa_encrypt(public_key, data: bytes) -> bytes:
@@ -146,21 +124,6 @@ def _rsa_decrypt(private_key, ciphertext: bytes) -> bytes:
     )
 
 
-def _sharing_encrypt(key: bytes, plaintext: bytes) -> bytes:
-    """Encrypt plaintext with AES-256-GCM sharing key.  Returns nonce(12) || ciphertext."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    nonce = os.urandom(12)
-    ct = AESGCM(key).encrypt(nonce, plaintext, None)
-    return nonce + ct
-
-
-def _sharing_decrypt(key: bytes, blob: bytes) -> bytes:
-    """Decrypt blob produced by _sharing_encrypt."""
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    nonce, ct = blob[:12], blob[12:]
-    return AESGCM(key).decrypt(nonce, ct, None)
-
-
 # --------------- Application factory ------
 
 def load_dotenv(path: str = ".env") -> None:
@@ -181,6 +144,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     max_mb = int(os.environ.get("MAX_UPLOAD_MB", "100"))
     app.config.update(
         SECRET_KEY=os.environ.get("SECRET_KEY"),
+        PII_ENCRYPTION_KEY=os.environ.get("PII_ENCRYPTION_KEY", ""),
         DATABASE_PATH=os.environ.get("DATABASE_PATH", "instance/vault.db"),
         MAX_UPLOAD_BYTES=max_mb * 1024 * 1024,
         KDF_ITERATIONS=int(os.environ.get("KDF_ITERATIONS", "600000")),
@@ -195,8 +159,25 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not app.config["SECRET_KEY"]:
         raise RuntimeError("SECRET_KEY is not set. Copy .env.example to .env and set a long random value "
                            "(python -c \"import secrets;print(secrets.token_hex(32))\").")
+    pii = app.config.get("PII_ENCRYPTION_KEY") or ""
+    if len(pii) < 32:
+        raise RuntimeError("PII_ENCRYPTION_KEY is not set (or shorter than 32 characters). It must be its own "
+                           "random value, separate from SECRET_KEY "
+                           "(python -c \"import secrets;print(secrets.token_hex(32))\").")
+    if pii == app.config["SECRET_KEY"]:
+        raise RuntimeError("PII_ENCRYPTION_KEY must be different from SECRET_KEY (key separation).")
     app.config["MAX_CONTENT_LENGTH"] = app.config["MAX_UPLOAD_BYTES"] * 3 + 1024 * 1024
     dbm.init_db(app.config["DATABASE_PATH"])
+    # Re-encrypt any v1 PII rows under the v2 subkey (idempotent, one transaction).
+    _conn = dbm.connect(app.config["DATABASE_PATH"])
+    try:
+        with _conn:
+            n = vk.migrate_pii(_conn, pii)
+        if n:
+            app.logger.info("Migrated PII for %d user(s) to key version v2", n)
+    finally:
+        _conn.close()
+    app.jinja_env.filters["fingerprint"] = vk.public_key_fingerprint
     app.extensions["login_failures"] = {}
 
     # ------------------------------------------------------------ helpers ---
@@ -250,11 +231,31 @@ def create_app(test_config: dict | None = None) -> Flask:
             return view(*a, **kw)
         return wrapper
 
-    def _ensure_keypair(conn, user_id: int) -> None:
-        """Lazily generate RSA keys for users who don't have them yet."""
-        row = conn.execute("SELECT public_key FROM users WHERE id = ?", (user_id,)).fetchone()
-        if row and not row["public_key"]:
-            _store_keypair_for_user(conn, user_id)
+    def _ensure_keypair(conn, user_id: int, password: str) -> None:
+        """Called at login, the only moment the server holds the plaintext password.
+
+        * no key pair yet          -> generate one, wrap the private key with the password KEK
+        * legacy v1 private key    -> it was encrypted with the server's PII key; unwrap it
+                                      with the legacy key and re-wrap it with the password KEK
+        """
+        row = conn.execute("SELECT public_key, private_key_enc FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not row:
+            return
+        if not row["public_key"] or not row["private_key_enc"]:
+            pub_pem, wrapped = _new_wrapped_keypair(password)
+            conn.execute("UPDATE users SET public_key = ?, private_key_enc = ? WHERE id = ?",
+                         (pub_pem, wrapped, user_id))
+        elif not vk.is_password_wrapped(row["private_key_enc"]):
+            try:
+                priv_pem = vk.decrypt_pii(app.config["PII_ENCRYPTION_KEY"], row["private_key_enc"], "private_key")
+            except Exception:
+                app.logger.warning("Legacy private key for user %s unreadable; issuing a new key pair", user_id)
+                pub_pem, wrapped = _new_wrapped_keypair(password)
+                conn.execute("UPDATE users SET public_key = ?, private_key_enc = ? WHERE id = ?",
+                             (pub_pem, wrapped, user_id))
+                return
+            wrapped = vk.wrap_private_key(priv_pem, password, row["public_key"], app.config["KDF_ITERATIONS"])
+            conn.execute("UPDATE users SET private_key_enc = ? WHERE id = ?", (wrapped, user_id))
 
     def owned_file_or_404(file_id: int, columns: str = "*"):
         row = get_db().execute(f"SELECT {columns} FROM encrypted_files WHERE id = ? AND user_id = ?",
@@ -311,7 +312,7 @@ def create_app(test_config: dict | None = None) -> Flask:
                 app.extensions["login_failures"].pop(key, None)
                 # Ensure RSA key pair exists (lazy migration for pre-sharing users)
                 with get_db() as conn:
-                    _ensure_keypair(conn, user["id"])
+                    _ensure_keypair(conn, user["id"], password)
                 session.clear()
                 session.permanent = True
                 session["user_id"], session["username"] = user["id"], user["username"]
@@ -367,9 +368,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                 return render_template("register.html"), 400
 
             eh = _email_hmac(email_norm)
-            # Generate RSA key pair at registration
-            pub_pem, priv_pem = _generate_rsa_keypair()
-            priv_enc = _encrypt_pii(priv_pem)
+            # Generate RSA key pair; the private key is wrapped with the login password
+            pub_pem, priv_enc = _new_wrapped_keypair(password)
 
             try:
                 with get_db() as conn:
@@ -382,8 +382,8 @@ def create_app(test_config: dict | None = None) -> Flask:
                     conn.execute(
                         "INSERT INTO users (full_name, email, email_hash, date_of_birth, username, "
                         "password_hash, public_key, private_key_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (_encrypt_pii(full_name), _encrypt_pii(email_norm), eh,
-                         _encrypt_pii(dob_raw) if dob_raw else "", username,
+                        (_encrypt_pii(full_name, "full_name"), _encrypt_pii(email_norm, "email"), eh,
+                         _encrypt_pii(dob_raw, "date_of_birth") if dob_raw else "", username,
                          generate_password_hash(password), pub_pem, priv_enc),
                     )
             except Exception:
@@ -630,9 +630,6 @@ def create_app(test_config: dict | None = None) -> Flask:
     def sharing():
         db = get_db()
         uid = session["user_id"]
-        # Ensure current user has RSA keys
-        with db as conn:
-            _ensure_keypair(conn, uid)
         incoming = db.execute(
             "SELECT sr.*, u.username AS requester_name FROM share_requests sr "
             "JOIN users u ON u.id = sr.requester_id WHERE sr.owner_id = ? ORDER BY sr.id DESC",
@@ -649,8 +646,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             "SELECT sf.*, u.username AS recipient_name FROM shared_files sf "
             "JOIN users u ON u.id = sf.recipient_id WHERE sf.owner_id = ? ORDER BY sf.id DESC",
             (uid,)).fetchall()
+        me = db.execute("SELECT public_key FROM users WHERE id = ?", (uid,)).fetchone()
         return render_template("sharing.html", incoming=incoming, outgoing=outgoing,
-                               shared_with_me=shared_with_me, shared_by_me=shared_by_me)
+                               shared_with_me=shared_with_me, shared_by_me=shared_by_me,
+                               my_fingerprint=vk.public_key_fingerprint(me["public_key"]) if me else "",
+                               now=_utcnow())
 
     @app.route("/sharing/request", methods=["POST"])
     @login_required
@@ -661,24 +661,28 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("Please enter a username to request access from.", "danger")
             return redirect(url_for("sharing"))
         db = get_db()
-        owner = db.execute("SELECT id, username FROM users WHERE username = ?", (owner_username,)).fetchone()
-        if not owner:
-            flash("User not found.", "danger")
+        # Rate limit: at most SHARE_REQUEST_LIMIT requests per user per window.
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - SHARE_REQUEST_WINDOW))
+        recent = db.execute("SELECT COUNT(*) AS n FROM share_requests WHERE requester_id = ? AND created_at >= ?",
+                            (session["user_id"], since)).fetchone()["n"]
+        if recent >= SHARE_REQUEST_LIMIT:
+            flash("Too many share requests. Please try again later.", "danger")
             return redirect(url_for("sharing"))
-        if owner["id"] == session["user_id"]:
+        if owner_username.lower() == session.get("username", "").lower():
             flash("You cannot request access to your own files.", "danger")
             return redirect(url_for("sharing"))
-        # Check for existing pending request
-        existing = db.execute(
-            "SELECT 1 FROM share_requests WHERE requester_id = ? AND owner_id = ? AND status = 'pending'",
-            (session["user_id"], owner["id"])).fetchone()
-        if existing:
-            flash("You already have a pending request to this user.", "danger")
-            return redirect(url_for("sharing"))
-        with db as conn:
-            conn.execute("INSERT INTO share_requests (requester_id, owner_id, message) VALUES (?, ?, ?)",
-                         (session["user_id"], owner["id"], message))
-        flash(f"Share request sent to {owner['username']}.", "success")
+        owner = db.execute("SELECT id, username FROM users WHERE username = ?", (owner_username,)).fetchone()
+        # Same message whether or not the user exists, so this form cannot be used to
+        # find out which usernames are registered. Duplicates are silently ignored.
+        if owner:
+            existing = db.execute(
+                "SELECT 1 FROM share_requests WHERE requester_id = ? AND owner_id = ? AND status = 'pending'",
+                (session["user_id"], owner["id"])).fetchone()
+            if not existing:
+                with db as conn:
+                    conn.execute("INSERT INTO share_requests (requester_id, owner_id, message) VALUES (?, ?, ?)",
+                                 (session["user_id"], owner["id"], message))
+        flash("If that user exists, your request has been sent.", "success")
         return redirect(url_for("sharing"))
 
     @app.route("/sharing/respond/<int:request_id>", methods=["POST"])
@@ -715,7 +719,9 @@ def create_app(test_config: dict | None = None) -> Flask:
                 "SELECT id, original_filename, category, mime_type, algorithm, plaintext_size, uploaded_at "
                 "FROM encrypted_files WHERE user_id = ? ORDER BY id DESC",
                 (session["user_id"],)).fetchall()
-            return render_template("sharing_approve.html", sr=sr, files=files)
+            req_user = db.execute("SELECT public_key FROM users WHERE id = ?", (sr["requester_id"],)).fetchone()
+            fp = vk.public_key_fingerprint(req_user["public_key"]) if req_user and req_user["public_key"] else ""
+            return render_template("sharing_approve.html", sr=sr, files=files, requester_fingerprint=fp)
 
         # POST: approve and share
         file_id = request.form.get("file_id", type=int)
@@ -750,29 +756,41 @@ def create_app(test_config: dict | None = None) -> Flask:
             flash("The requesting user does not have a public key yet. They need to log in first.", "danger")
             return redirect(url_for("sharing_approve", request_id=request_id))
 
-        # Generate sharing key, re-encrypt file, encrypt sharing key
-        sharing_key = os.urandom(32)  # AES-256
-        encrypted_content = _sharing_encrypt(sharing_key, plaintext)
+        expiry_choice = request.form.get("expires_in_days", "")
+        if expiry_choice not in SHARE_EXPIRY_CHOICES:
+            flash("Invalid expiry option.", "danger")
+            return redirect(url_for("sharing_approve", request_id=request_id))
+        days = SHARE_EXPIRY_CHOICES[expiry_choice]
+        expires_at = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + days * 86400))
+                      if days else None)
+
+        # Fresh random AES-256 sharing key per share. The ciphertext is bound to
+        # owner|recipient|file|request via AES-GCM associated data.
+        sharing_key = os.urandom(32)
+        aad = vk.sharing_aad(session["user_id"], sr["requester_id"], file_id, request_id)
+        encrypted_content = vk.sharing_encrypt(sharing_key, plaintext, aad)
         pub_key = _load_public_key(requester["public_key"])
         sharing_key_enc = base64.b64encode(_rsa_encrypt(pub_key, sharing_key)).decode("ascii")
-        sharing_key_stored = _encrypt_pii(base64.b64encode(sharing_key).decode("ascii"))
+        del sharing_key  # no server-side copy of the sharing key is kept
 
         with db as conn:
             conn.execute(
                 "INSERT INTO shared_files (share_request_id, owner_id, recipient_id, original_file_id, "
-                "original_filename, mime_type, category, sharing_key_enc, sharing_key_stored, "
-                "encrypted_content, plaintext_size) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "original_filename, mime_type, category, sharing_key_enc, encrypted_content, plaintext_size, "
+                "format_version, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (request_id, session["user_id"], sr["requester_id"], file_id,
                  file_row["original_filename"], file_row["mime_type"], file_row["category"],
-                 sharing_key_enc, sharing_key_stored, encrypted_content, len(plaintext)))
+                 sharing_key_enc, encrypted_content, len(plaintext), vk.SHARE_FORMAT_V2, expires_at))
             conn.execute("UPDATE share_requests SET status = 'approved', responded_at = ? WHERE id = ?",
-                         (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), request_id))
+                         (_utcnow(), request_id))
 
         # Show the encrypted sharing key for external delivery
         flash("File shared successfully! Copy the encrypted key below and send it to the recipient via email or messaging.", "success")
         return render_template("sharing_key.html", sharing_key_enc=sharing_key_enc,
                                requester_name=sr["requester_name"],
-                               filename=file_row["original_filename"])
+                               filename=file_row["original_filename"],
+                               requester_fingerprint=vk.public_key_fingerprint(requester["public_key"]),
+                               expires_at=expires_at)
 
     @app.route("/sharing/decrypt/<int:shared_file_id>", methods=["POST"])
     @login_required
@@ -784,62 +802,57 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not sf:
             abort(404)
 
+        if sf["revoked_at"] or (sf["expires_at"] and sf["expires_at"] <= _utcnow()):
+            flash("This share has been revoked or has expired.", "danger")
+            return redirect(url_for("sharing"))
+
         encrypted_key_b64 = request.form.get("encrypted_key", "").strip()
-        if not encrypted_key_b64:
-            flash("Please paste the encrypted sharing key you received.", "danger")
+        account_password = request.form.get("account_password", "")
+        if not encrypted_key_b64 or not account_password:
+            flash("Please paste the encrypted sharing key and enter your account password.", "danger")
             return redirect(url_for("sharing"))
 
         try:
             # Verify the pasted key matches what's stored (prevents tampering)
-            if encrypted_key_b64 != sf["sharing_key_enc"]:
+            if not hmac.compare_digest(encrypted_key_b64.encode(), sf["sharing_key_enc"].encode()):
                 raise ValueError("Key mismatch")
-            # Decrypt sharing key with recipient's private key
-            user_row = db.execute("SELECT private_key_enc FROM users WHERE id = ?",
+            # Unwrap the recipient's private key with their login password, then
+            # decrypt the sharing key with it.
+            user_row = db.execute("SELECT public_key, private_key_enc FROM users WHERE id = ?",
                                   (session["user_id"],)).fetchone()
-            priv_key = _load_private_key(user_row)
+            priv_key = _load_private_key(user_row, account_password)
             sharing_key = _rsa_decrypt(priv_key, base64.b64decode(encrypted_key_b64))
-            # Decrypt the shared file content
-            plaintext = _sharing_decrypt(sharing_key, bytes(sf["encrypted_content"]))
+            aad = (vk.sharing_aad(sf["owner_id"], sf["recipient_id"], sf["original_file_id"],
+                                  sf["share_request_id"]) if sf["format_version"] >= vk.SHARE_FORMAT_V2 else None)
+            plaintext = vk.sharing_decrypt(sharing_key, bytes(sf["encrypted_content"]), aad)
             if len(plaintext) != sf["plaintext_size"]:
                 raise ValueError("size mismatch")
         except Exception:
-            flash("Invalid or incorrect sharing key.", "danger")
+            flash("Invalid sharing key or wrong account password.", "danger")
             return redirect(url_for("sharing"))
 
         # Return file as download
         return send_file(io.BytesIO(plaintext), as_attachment=True,
                          download_name=sf["original_filename"], mimetype=sf["mime_type"])
 
-    @app.route("/sharing/view/<int:shared_file_id>", methods=["POST"])
+    @app.route("/sharing/revoke/<int:shared_file_id>", methods=["POST"])
     @login_required
-    def sharing_view(shared_file_id: int):
-        """View a shared file inline (JSON for AJAX) using the encrypted sharing key."""
+    def sharing_revoke(shared_file_id: int):
+        """Owner stops sharing a file. The re-encrypted copy and the wrapped sharing
+        key are wiped (crypto-shredding), so the recipient cannot decrypt it even
+        with the key they were sent."""
         db = get_db()
-        sf = db.execute("SELECT * FROM shared_files WHERE id = ? AND recipient_id = ?",
+        sf = db.execute("SELECT id, revoked_at FROM shared_files WHERE id = ? AND owner_id = ?",
                         (shared_file_id, session["user_id"])).fetchone()
         if not sf:
-            return jsonify({"success": False, "message": "Shared file not found."}), 404
-
-        encrypted_key_b64 = request.form.get("encrypted_key", "").strip()
-        if not encrypted_key_b64:
-            return jsonify({"success": False, "message": "Encrypted sharing key is required."}), 400
-
-        try:
-            if encrypted_key_b64 != sf["sharing_key_enc"]:
-                raise ValueError("Key mismatch")
-            user_row = db.execute("SELECT private_key_enc FROM users WHERE id = ?",
-                                  (session["user_id"],)).fetchone()
-            priv_key = _load_private_key(user_row)
-            sharing_key = _rsa_decrypt(priv_key, base64.b64decode(encrypted_key_b64))
-            plaintext = _sharing_decrypt(sharing_key, bytes(sf["encrypted_content"]))
-            if len(plaintext) != sf["plaintext_size"]:
-                raise ValueError("size mismatch")
-        except Exception:
-            return jsonify({"success": False, "message": "Invalid or incorrect sharing key."}), 400
-
-        return jsonify({"success": True, "filename": sf["original_filename"],
-                        "mime": sf["mime_type"], "size": len(plaintext),
-                        "message": "File decrypted successfully in memory."})
+            abort(404)
+        if not sf["revoked_at"]:
+            with db as conn:
+                conn.execute("UPDATE shared_files SET revoked_at = ?, encrypted_content = X'', "
+                             "sharing_key_enc = '' WHERE id = ? AND owner_id = ?",
+                             (_utcnow(), shared_file_id, session["user_id"]))
+        flash("Sharing revoked. The recipient can no longer decrypt this file.", "success")
+        return redirect(url_for("sharing"))
 
     return app
 

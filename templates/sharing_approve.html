@@ -18,6 +18,13 @@
       </div>
       {% endif %}
 
+      <div class="p-3 rounded-3 mb-4 small" style="background:#f4f6fb;color:#44506a">
+        <i class="bi bi-fingerprint me-2"></i><strong>{{ sr.requester_name }}'s public-key fingerprint:</strong><br>
+        {% if requester_fingerprint %}<code id="requesterFingerprint" style="font-family:monospace;letter-spacing:.03em">{{ requester_fingerprint }}</code>
+        <div class="mt-1">Ask {{ sr.requester_name }} to read out the fingerprint shown on their Sharing page (by phone or in person). If it does not match, do not approve: someone may have substituted their key.</div>
+        {% else %}<em>No public key yet. {{ sr.requester_name }} must log in once before you can share.</em>{% endif %}
+      </div>
+
       <form method="POST" action="/sharing/approve/{{ sr.id }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
@@ -52,6 +59,18 @@
             <button type="button" class="btn btn-outline-secondary" onclick="const i=document.getElementById('file_password');i.type=i.type==='password'?'text':'password'" tabindex="-1" style="border-radius:0 11px 11px 0;border-color:#d4e3e0"><i class="bi bi-eye"></i></button>
           </div>
           <div class="form-text small">The file will be decrypted and re-encrypted with a new sharing key.</div>
+        </div>
+
+        <!-- Expiry -->
+        <div class="mb-4">
+          <label for="expires_in_days" class="form-label"><i class="bi bi-hourglass-split me-1 text-muted"></i>Access expires</label>
+          <select id="expires_in_days" name="expires_in_days" class="form-select">
+            <option value="">Never (until I revoke it)</option>
+            <option value="1">After 1 day</option>
+            <option value="7" selected>After 7 days</option>
+            <option value="30">After 30 days</option>
+          </select>
+          <div class="form-text small">You can also revoke access at any time from the Sharing page.</div>
         </div>
 
         <div class="p-3 rounded-3 mb-4 small" style="background:#fff8f0;color:#8b6b2d">

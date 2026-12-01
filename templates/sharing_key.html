@@ -14,7 +14,11 @@
 
       <div class="p-3 rounded-3 mb-4 small" style="background:#f2f9f7;color:#55747a">
         <i class="bi bi-file-earmark me-2" style="color:var(--hv-teal)"></i>
-        File shared: <strong>{{ filename }}</strong>
+        File shared: <strong>{{ filename }}</strong><br>
+        <i class="bi bi-hourglass-split me-2" style="color:var(--hv-teal)"></i>
+        Expires: <strong>{{ expires_at.replace('T',' ').replace('Z',' UTC') if expires_at else 'never (until you revoke it)' }}</strong><br>
+        <i class="bi bi-fingerprint me-2" style="color:var(--hv-teal)"></i>
+        Encrypted for key: <code style="font-family:monospace;letter-spacing:.03em">{{ requester_fingerprint }}</code>
       </div>
 
       <div class="mb-3">
