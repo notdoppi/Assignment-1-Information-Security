@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Digital Signature · Health Vault{% endblock %}
+{% block content %}
+<section class="mb-4">
+  <div class="eyebrow mb-2">Assignment 3</div>
+  <h1 class="h2 fw-bold mb-2">Tanda Tangan Digital</h1>
+  <p class="text-muted mb-0">Tandatangani dokumen PDF dengan private key Anda, lalu verifikasi keaslian dan keutuhannya.</p>
+</section>
+<div class="row g-4">
+  <div class="col-lg-5">
+    <section class="card p-4 mb-4">
+      <div class="card-header-clean"><div class="section-icon"><i class="bi bi-key"></i></div>
+        <h2 class="h5 fw-bold mb-0">Key pair saya</h2></div>
+      {% if key %}
+        <p class="small mb-1"><strong>Status:</strong> aktif sejak {{ key.created_at[:10] }}</p>
+        <p class="small text-muted" style="overflow-wrap:anywhere">SHA-256 sertifikat:<br><code>{{ key.fingerprint }}</code></p>
+        <a href="{{ url_for('signature_certificate') }}" class="btn btn-sm btn-outline-hv mb-3"><i class="bi bi-download me-1"></i>Unduh sertifikat (.cer)</a>
+        <details><summary class="small">Ganti key pair (mis. lupa passphrase)</summary>
+      {% else %}
+        <p class="small text-muted">Anda belum memiliki key pair tanda tangan.</p>
+      {% endif %}
+      <form method="POST" action="{{ url_for('signature_generate_key') }}" class="mt-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="form-label" for="passphrase">Passphrase tanda tangan</label>
+        <input class="form-control mb-2" type="password" id="passphrase" name="passphrase" minlength="8" maxlength="256" required autocomplete="new-password">
+        <label class="form-label" for="confirm">Ulangi passphrase</label>
+        <input class="form-control mb-2" type="password" id="confirm" name="confirm" minlength="8" maxlength="256" required autocomplete="new-password">
+        <div class="form-text mb-2">Passphrase tidak disimpan di server dan tidak bisa dipulihkan.</div>
+        {% if key %}<div class="form-check small mb-2"><input class="form-check-input" type="checkbox" name="replace" value="yes" id="replace" required>
+          <label class="form-check-label" for="replace">Saya paham private key lama akan dihapus.</label></div>{% endif %}
+        <button class="btn btn-primary-hv w-100" type="submit">Generate key pair</button>
+      </form>
+      {% if key %}</details>{% endif %}
+    </section>
+    <section class="card p-4">
+      <div class="card-header-clean"><div class="section-icon"><i class="bi bi-patch-check"></i></div>
+        <h2 class="h5 fw-bold mb-0">Verifikasi PDF apa pun</h2></div>
+      <form method="POST" action="{{ url_for('signature_verify_upload') }}" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input class="form-control mb-2" type="file" name="file" accept=".pdf" required aria-label="PDF untuk diverifikasi">
+        <div class="form-text mb-2">Berkas hanya diperiksa di memori, tidak disimpan.</div>
+        <button class="btn btn-primary-hv w-100" type="submit">Verifikasi tanda tangan</button>
+      </form>
+    </section>
+  </div>
+  <div class="col-lg-7">
+    <section class="card p-4">
+      <div class="card-header-clean"><div class="section-icon"><i class="bi bi-file-earmark-pdf"></i></div>
+        <h2 class="h5 fw-bold mb-0">PDF di vault saya</h2></div>
+      {% if files %}
+      <div class="table-responsive"><table class="table">
+        <thead><tr><th>Berkas</th><th>Enkripsi</th><th class="text-end">Aksi</th></tr></thead>
+        <tbody>{% for f in files %}<tr>
+          <td><div class="file-name">{{ f.original_filename }}</div><div class="small text-muted">{{ f.uploaded_at }}</div></td>
+          <td><span class="algorithm-badge">{{ f.algorithm }}</span></td>
+          <td class="text-end text-nowrap">
+            <a class="btn btn-sm btn-primary-hv" href="{{ url_for('signature_sign', file_id=f.id) }}">Tanda tangani</a>
+            <a class="btn btn-sm btn-outline-hv" href="{{ url_for('signature_verify_file', file_id=f.id) }}">Verifikasi</a>
+          </td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}
+      <div class="empty-state">Belum ada PDF. Unggah PDF di kategori <em>Medical Documents</em> pada <a class="small-link" href="{{ url_for('dashboard') }}">dashboard</a>.</div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

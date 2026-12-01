@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS users (
     date_of_birth TEXT    NOT NULL DEFAULT '',            -- encrypted
     username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT    NOT NULL,          -- Werkzeug salted hash, never the password
+    public_key    TEXT    NOT NULL DEFAULT '',            -- RSA-2048 public key PEM (for sharing)
+    private_key_enc TEXT  NOT NULL DEFAULT '',            -- RSA private key encrypted with PII key
     created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE TABLE IF NOT EXISTS encrypted_files (
@@ -28,3 +30,34 @@ CREATE TABLE IF NOT EXISTS encrypted_files (
     uploaded_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
 CREATE INDEX IF NOT EXISTS idx_files_user ON encrypted_files(user_id);
+
+-- ═══════════════ Assignment 2: Data Sharing ═══════════════
+CREATE TABLE IF NOT EXISTS share_requests (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    owner_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message       TEXT    NOT NULL DEFAULT '',
+    status        TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+    created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    responded_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_share_req_owner ON share_requests(owner_id);
+CREATE INDEX IF NOT EXISTS idx_share_req_requester ON share_requests(requester_id);
+
+CREATE TABLE IF NOT EXISTS shared_files (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    share_request_id  INTEGER NOT NULL REFERENCES share_requests(id) ON DELETE CASCADE,
+    owner_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    recipient_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    original_file_id  INTEGER NOT NULL REFERENCES encrypted_files(id) ON DELETE CASCADE,
+    original_filename TEXT    NOT NULL,
+    mime_type         TEXT    NOT NULL,
+    category          TEXT    NOT NULL,
+    sharing_key_enc   TEXT    NOT NULL,       -- sharing key encrypted with recipient RSA pub key (base64)
+    sharing_key_stored TEXT   NOT NULL,       -- sharing key encrypted with PII key (secure server storage)
+    encrypted_content BLOB   NOT NULL,        -- file re-encrypted with AES-256-GCM sharing key (nonce||ct)
+    plaintext_size    INTEGER NOT NULL,
+    created_at        TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_shared_recipient ON shared_files(recipient_id);
+CREATE INDEX IF NOT EXISTS idx_shared_owner ON shared_files(owner_id);

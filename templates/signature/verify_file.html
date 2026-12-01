@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Verifikasi PDF · Health Vault{% endblock %}
+{% block content %}
+<div class="row justify-content-center"><div class="col-lg-6"><section class="card p-4">
+  <div class="eyebrow">Verifikasi tanda tangan</div>
+  <h1 class="h5 fw-bold mb-3" style="overflow-wrap:anywhere">{{ file.original_filename }}</h1>
+  <form method="POST" action="{{ url_for('signature_verify_file', file_id=file.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="form-label" for="file_password">Password enkripsi berkas</label>
+    <input class="form-control mb-3" type="password" id="file_password" name="file_password" required>
+    <button class="btn btn-primary-hv w-100" type="submit">Verifikasi</button>
+  </form>
+</section></div></div>
+{% endblock %}

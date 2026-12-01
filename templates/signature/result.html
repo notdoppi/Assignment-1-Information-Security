@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Hasil Verifikasi · Health Vault{% endblock %}
+{% block content %}
+{% set styles = {'valid':('success','bi-patch-check-fill','VALID'), 'valid_unknown':('warning','bi-question-circle-fill','VALID, PENANDA TANGAN TIDAK DIKENAL'),
+   'modified':('danger','bi-exclamation-octagon-fill','DIUBAH SETELAH DITANDATANGANI'), 'invalid':('danger','bi-x-octagon-fill','TIDAK VALID'),
+   'unsigned':('secondary','bi-dash-circle-fill','BELUM DITANDATANGANI'), 'error':('secondary','bi-file-earmark-x-fill','TIDAK DAPAT DIPERIKSA')} %}
+{% set s = styles[report.status] %}
+<div class="row justify-content-center"><div class="col-lg-8"><section class="card p-4">
+  <div class="eyebrow">Hasil verifikasi</div>
+  <h1 class="h5 fw-bold mb-3" style="overflow-wrap:anywhere">{{ filename }}</h1>
+  <div class="p-3 rounded-3 mb-3 text-bg-{{ s[0] }}"><i class="bi {{ s[1] }} me-2"></i><strong>{{ s[2] }}</strong><div class="small mt-1">{{ report.message }}</div></div>
+  {% for sig in report.signatures %}
+  <div class="border rounded-3 p-3 mb-3">
+    {% if sig.error %}
+      <div class="text-danger small">{{ sig.error }}</div>
+    {% else %}
+      <div class="fw-bold">{{ sig.registered_user or sig.signer_cn }}
+        {% if sig.registered_user %}<span class="badge bg-success">Terdaftar di Health Vault</span>
+        {% else %}<span class="badge bg-warning text-dark">Nama dari sertifikat, belum terbukti</span>{% endif %}</div>
+      {% if owner_username %}<div class="small {{ 'text-success' if sig.registered_user == owner_username else 'text-danger' }}">
+        {{ 'Ditandatangani oleh pemilik dokumen.' if sig.registered_user == owner_username else 'Penanda tangan BUKAN pemilik dokumen (' ~ owner_username ~ ').' }}</div>{% endif %}
+      <ul class="small mb-2 mt-2">
+        <li>Isi dokumen utuh (hash cocok): <strong>{{ 'Ya' if sig.digest_ok else 'TIDAK' }}</strong></li>
+        <li>Tanda tangan RSA asli: <strong>{{ 'Ya' if sig.signature_ok else 'TIDAK' }}</strong></li>
+        <li>Mencakup seluruh berkas: <strong>{{ 'Ya' if sig.covers_whole_file else 'TIDAK' }}</strong></li>
+        <li>Sertifikat berlaku pada waktu tanda tangan: <strong>{{ 'Ya' if sig.certificate_in_period else 'TIDAK' }}</strong></li>
+        <li>Waktu (menurut penanda tangan): {{ sig.signing_time.strftime('%Y-%m-%d %H:%M:%S UTC') if sig.signing_time else '—' }}</li>
+        {% if sig.reason %}<li>Alasan: {{ sig.reason }}</li>{% endif %}
+      </ul>
+      <div class="small text-muted" style="overflow-wrap:anywhere">Sertifikat: <code>{{ sig.fingerprint }}</code></div>
+    {% endif %}
+  </div>
+  {% endfor %}
+  <a class="btn btn-outline-hv" href="{{ url_for('signature_hub') }}"><i class="bi bi-arrow-left me-2"></i>Kembali</a>
+</section></div></div>
+{% endblock %}

@@ -130,6 +130,8 @@
     <div class="d-flex align-items-center gap-3">
       {% if session.get('username') %}
         <span class="nav-user d-none d-sm-inline"><i class="bi bi-person-circle me-1"></i> Hi, <strong>{{ session['username'] }}</strong></span>
+        <a href="/sharing" class="btn btn-outline-hv btn-sm"><i class="bi bi-share me-1"></i>Sharing</a>
+        <a href="/signature" class="btn btn-outline-hv btn-sm"><i class="bi bi-pen me-1"></i>Signature</a>
         <form action="/logout" method="POST" class="d-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit" class="btn btn-logout btn-sm">Log out</button></form>
       {% endif %}
     </div>

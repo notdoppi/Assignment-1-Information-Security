@@ -20,6 +20,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from database import db as dbm
+from digital_signature.routes import register_signature_routes
 from uploads import CATEGORIES, UploadError, _magic_ok, sanitize_filename, validate_upload
 from vault_crypto import ALGORITHMS, DecryptionError, Envelope, decrypt_bytes, encrypt_bytes
 
@@ -72,11 +73,7 @@ def _decrypt_pii(token: str) -> str:
 
 
 def _email_hmac(email: str) -> str:
-    """Produce a deterministic HMAC-SHA256 hex digest for a normalised email.
-
-    This allows enforcing email uniqueness without storing the email in
-    plaintext.
-    """
+    """Produce a deterministic HMAC-SHA256 hex digest for a normalised email."""
     if not email:
         return ""
     key = _pii_key()
@@ -87,6 +84,85 @@ def _normalise_email(email: str) -> str:
     """Lowercase and strip an email address."""
     return email.strip().lower()
 
+
+# --------------- RSA key management (for data sharing) ------
+
+def _generate_rsa_keypair() -> tuple[str, str]:
+    """Generate RSA-2048 key pair.  Returns (public_pem, private_pem)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives import serialization
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    priv_pem = private_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()
+    ).decode("ascii")
+    return pub_pem, priv_pem
+
+
+def _store_keypair_for_user(conn, user_id: int) -> None:
+    """Generate and store an RSA key pair for a user who doesn't have one."""
+    pub_pem, priv_pem = _generate_rsa_keypair()
+    priv_enc = _encrypt_pii(priv_pem)
+    conn.execute(
+        "UPDATE users SET public_key = ?, private_key_enc = ? WHERE id = ?",
+        (pub_pem, priv_enc, user_id),
+    )
+
+
+def _load_public_key(pem: str):
+    """Load an RSA public key from PEM string."""
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    return load_pem_public_key(pem.encode("ascii"))
+
+
+def _load_private_key(user_row):
+    """Load and decrypt a user's RSA private key."""
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    priv_pem = _decrypt_pii(user_row["private_key_enc"])
+    return load_pem_private_key(priv_pem.encode("ascii"), password=None)
+
+
+def _rsa_encrypt(public_key, data: bytes) -> bytes:
+    """Encrypt data with RSA-OAEP (SHA-256)."""
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives import hashes
+    return public_key.encrypt(
+        data,
+        padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                      algorithm=hashes.SHA256(), label=None),
+    )
+
+
+def _rsa_decrypt(private_key, ciphertext: bytes) -> bytes:
+    """Decrypt data with RSA-OAEP (SHA-256)."""
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from cryptography.hazmat.primitives import hashes
+    return private_key.decrypt(
+        ciphertext,
+        padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                      algorithm=hashes.SHA256(), label=None),
+    )
+
+
+def _sharing_encrypt(key: bytes, plaintext: bytes) -> bytes:
+    """Encrypt plaintext with AES-256-GCM sharing key.  Returns nonce(12) || ciphertext."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    ct = AESGCM(key).encrypt(nonce, plaintext, None)
+    return nonce + ct
+
+
+def _sharing_decrypt(key: bytes, blob: bytes) -> bytes:
+    """Decrypt blob produced by _sharing_encrypt."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce, ct = blob[:12], blob[12:]
+    return AESGCM(key).decrypt(nonce, ct, None)
+
+
+# --------------- Application factory ------
 
 def load_dotenv(path: str = ".env") -> None:
     """Minimal .env reader (avoids an extra dependency). Real env vars win."""
@@ -120,7 +196,6 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not app.config["SECRET_KEY"]:
         raise RuntimeError("SECRET_KEY is not set. Copy .env.example to .env and set a long random value "
                            "(python -c \"import secrets;print(secrets.token_hex(32))\").")
-    # Leave headroom for multipart overhead; the exact limit is re-checked after reading.
     app.config["MAX_CONTENT_LENGTH"] = app.config["MAX_UPLOAD_BYTES"] * 3 + 1024 * 1024
     dbm.init_db(app.config["DATABASE_PATH"])
     app.extensions["login_failures"] = {}
@@ -169,7 +244,6 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     def login_required(view):
         from functools import wraps
-
         @wraps(view)
         def wrapper(*a, **kw):
             if "user_id" not in session:
@@ -177,8 +251,13 @@ def create_app(test_config: dict | None = None) -> Flask:
             return view(*a, **kw)
         return wrapper
 
+    def _ensure_keypair(conn, user_id: int) -> None:
+        """Lazily generate RSA keys for users who don't have them yet."""
+        row = conn.execute("SELECT public_key FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row and not row["public_key"]:
+            _store_keypair_for_user(conn, user_id)
+
     def owned_file_or_404(file_id: int, columns: str = "*"):
-        # Ownership is enforced IN the SQL: another user's id simply does not exist for you.
         row = get_db().execute(f"SELECT {columns} FROM encrypted_files WHERE id = ? AND user_id = ?",
                                (file_id, session["user_id"])).fetchone()
         if row is None:
@@ -202,10 +281,10 @@ def create_app(test_config: dict | None = None) -> Flask:
         return error_page(413, "Ukuran unggahan melebihi batas yang diizinkan.")
 
     @app.errorhandler(500)
-    def e500(_e):  # generic text only: no stack trace, no internals
+    def e500(_e):
         return error_page(500, "Terjadi kesalahan internal.")
 
-    # ------------------------------------------------------------- routes ---
+    # ============================================================ ROUTES ===
     @app.route("/")
     def index():
         return redirect(url_for("dashboard" if "user_id" in session else "login"))
@@ -228,11 +307,13 @@ def create_app(test_config: dict | None = None) -> Flask:
                 return render_template("login.html"), 429
             user = get_db().execute("SELECT id, username, password_hash FROM users WHERE username = ?",
                                     (username,)).fetchone()
-            # Always run one hash check so unknown users and wrong passwords take similar time.
             ok = check_password_hash(user["password_hash"] if user else _DUMMY_HASH, password)
             if user and ok:
                 app.extensions["login_failures"].pop(key, None)
-                session.clear()  # new session on login (anti session-fixation)
+                # Ensure RSA key pair exists (lazy migration for pre-sharing users)
+                with get_db() as conn:
+                    _ensure_keypair(conn, user["id"])
+                session.clear()
                 session.permanent = True
                 session["user_id"], session["username"] = user["id"], user["username"]
                 flash("Login berhasil!", "success")
@@ -245,8 +326,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.route("/register", methods=["GET", "POST"])
     def register():
         if request.method == "POST":
-            # ---- gather & trim inputs ----
-            full_name = " ".join(request.form.get("full_name", "").split())   # collapse whitespace
+            full_name = " ".join(request.form.get("full_name", "").split())
             email_raw = request.form.get("email", "").strip()
             dob_raw = request.form.get("date_of_birth", "").strip()
             username = request.form.get("username", "").strip()
@@ -254,21 +334,15 @@ def create_app(test_config: dict | None = None) -> Flask:
             confirm_password = request.form.get("confirm_password", "")
 
             errors: list[str] = []
-
-            # ---- Full Name ----
             if not full_name:
                 errors.append("Full name is required.")
             elif len(full_name) > MAX_FULL_NAME:
                 errors.append(f"Full name must be at most {MAX_FULL_NAME} characters.")
-
-            # ---- Email ----
             email_norm = _normalise_email(email_raw)
             if not email_norm:
                 errors.append("Email address is required.")
             elif not EMAIL_RE.match(email_norm):
                 errors.append("Please enter a valid email address.")
-
-            # ---- Date of Birth ----
             dob_parsed: date | None = None
             if not dob_raw:
                 errors.append("Date of birth is required.")
@@ -279,18 +353,12 @@ def create_app(test_config: dict | None = None) -> Flask:
                         errors.append("Date of birth cannot be in the future.")
                 except ValueError:
                     errors.append("Date of birth must be a valid date (YYYY-MM-DD).")
-
-            # ---- Username ----
             if not USERNAME_RE.match(username):
                 errors.append("Username must be 3-32 characters: letters, numbers, dots, underscores, or hyphens.")
-
-            # ---- Password ----
             if len(password) < MIN_PASSWORD:
                 errors.append(f"Password must be at least {MIN_PASSWORD} characters.")
             elif len(password) > MAX_PASSWORD:
                 errors.append(f"Password must be at most {MAX_PASSWORD} characters.")
-
-            # ---- Confirm Password ----
             if password != confirm_password:
                 errors.append("Passwords do not match.")
 
@@ -299,30 +367,25 @@ def create_app(test_config: dict | None = None) -> Flask:
                     flash(e, "danger")
                 return render_template("register.html"), 400
 
-            # ---- Duplicate checks & insert ----
             eh = _email_hmac(email_norm)
+            # Generate RSA key pair at registration
+            pub_pem, priv_pem = _generate_rsa_keypair()
+            priv_enc = _encrypt_pii(priv_pem)
+
             try:
                 with get_db() as conn:
-                    # Check username uniqueness (case-insensitive via COLLATE NOCASE)
                     if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
                         flash("Username is already taken.", "danger")
                         return render_template("register.html"), 400
-                    # Check email uniqueness via HMAC hash
                     if eh and conn.execute("SELECT 1 FROM users WHERE email_hash = ?", (eh,)).fetchone():
                         flash("An account with this email address already exists.", "danger")
                         return render_template("register.html"), 400
-
                     conn.execute(
-                        "INSERT INTO users (full_name, email, email_hash, date_of_birth, username, password_hash) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            _encrypt_pii(full_name),
-                            _encrypt_pii(email_norm),
-                            eh,
-                            _encrypt_pii(dob_raw) if dob_raw else "",
-                            username,
-                            generate_password_hash(password),
-                        ),
+                        "INSERT INTO users (full_name, email, email_hash, date_of_birth, username, "
+                        "password_hash, public_key, private_key_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (_encrypt_pii(full_name), _encrypt_pii(email_norm), eh,
+                         _encrypt_pii(dob_raw) if dob_raw else "", username,
+                         generate_password_hash(password), pub_pem, priv_enc),
                     )
             except Exception:
                 flash("Registration failed. Please try again.", "danger")
@@ -330,19 +393,24 @@ def create_app(test_config: dict | None = None) -> Flask:
             else:
                 flash("Registration successful! Please sign in.", "success")
                 return redirect(url_for("login"))
-
         return render_template("register.html")
 
+    # --------------------------------------------------- dashboard / files ---
     @app.route("/dashboard", methods=["GET", "POST"])
     @login_required
     def dashboard():
         if request.method == "POST":
             return handle_upload()
-        rows = get_db().execute(
+        db = get_db()
+        rows = db.execute(
             "SELECT id, original_filename, category, mime_type, algorithm, plaintext_size, ciphertext_size, "
             "uploaded_at, group_id FROM encrypted_files WHERE user_id = ? ORDER BY id DESC",
             (session["user_id"],)).fetchall()
-        return render_template("dashboard.html", files=rows)
+        # Count pending incoming share requests for the badge
+        pending_count = db.execute(
+            "SELECT COUNT(*) as cnt FROM share_requests WHERE owner_id = ? AND status = 'pending'",
+            (session["user_id"],)).fetchone()["cnt"]
+        return render_template("dashboard.html", files=rows, pending_share_count=pending_count)
 
     def handle_upload():
         f = request.files.get("file")
@@ -368,7 +436,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         algos = REQUIRED_TRIO if algorithm == "ALL" else (algorithm,)
         group = uuid.uuid4().hex if algorithm == "ALL" else None
         try:
-            with get_db() as conn:  # all-or-nothing for the three "ALL" copies
+            with get_db() as conn:
                 for algo in algos:
                     env = encrypt_bytes(data, password, algo, app.config["KDF_ITERATIONS"])
                     conn.execute(
@@ -409,28 +477,21 @@ def create_app(test_config: dict | None = None) -> Flask:
         algorithm = request.form.get("algorithm", "")
         password = request.form.get("password", "")
         return_to = request.form.get("return_to", "dashboard")
-
         redirect_target = (url_for("category_view", category_key="id_card")
                            if return_to == "category" else url_for("dashboard"))
-
         if not nik or not nama or not password:
             flash("Harap lengkapi NIK, Nama Lengkap, dan Password enkripsi!", "danger")
             return redirect(redirect_target)
-
         clean_nik = re.sub(r"\D", "", nik)
         if len(clean_nik) < 8 or len(clean_nik) > 20:
             flash("Nomor Induk Kependudukan (NIK) tidak valid (harus berupa 8-20 digit angka).", "danger")
             return redirect(redirect_target)
-
         if algorithm not in ALGORITHM_CHOICES:
             flash("Algoritma tidak valid.", "danger")
             return redirect(redirect_target)
-
         if len(password) < MIN_PASSWORD or len(password) > MAX_PASSWORD:
             flash(f"Password enkripsi minimal {MIN_PASSWORD} karakter.", "danger")
             return redirect(redirect_target)
-
-        # Handle optional photo upload
         foto_data_uri = None
         foto_file = request.files.get("foto_ktp")
         if foto_file and foto_file.filename:
@@ -441,43 +502,24 @@ def create_app(test_config: dict | None = None) -> Flask:
                     mime = "image/png" if ext == ".png" else "image/jpeg"
                     b64 = base64.b64encode(foto_bytes).decode("ascii")
                     foto_data_uri = f"data:{mime};base64,{b64}"
-
         ktp_data = {
-            "record_type": "ktp_identity_insurance",
-            "nik": clean_nik,
-            "nama_lengkap": nama,
-            "tempat_lahir": tempat_lahir,
-            "tanggal_lahir": tanggal_lahir,
-            "jenis_kelamin": jenis_kelamin,
+            "record_type": "ktp_identity_insurance", "nik": clean_nik, "nama_lengkap": nama,
+            "tempat_lahir": tempat_lahir, "tanggal_lahir": tanggal_lahir, "jenis_kelamin": jenis_kelamin,
             "golongan_darah": golongan_darah,
-            "alamat": {
-                "jalan": alamat,
-                "rt_rw": rt_rw,
-                "kel_desa": kel_desa,
-                "kecamatan": kecamatan,
-                "kabupaten_kota": kabupaten_kota,
-                "provinsi": provinsi,
-            },
-            "agama": agama,
-            "status_perkawinan": status_perkawinan,
-            "pekerjaan": pekerjaan,
-            "kewarganegaraan": kewarganegaraan,
-            "masa_berlaku": masa_berlaku,
-            "asuransi": {
-                "nomor_kartu": nomor_asuransi,
-                "penyedia": jenis_asuransi,
-            },
+            "alamat": {"jalan": alamat, "rt_rw": rt_rw, "kel_desa": kel_desa,
+                       "kecamatan": kecamatan, "kabupaten_kota": kabupaten_kota, "provinsi": provinsi},
+            "agama": agama, "status_perkawinan": status_perkawinan, "pekerjaan": pekerjaan,
+            "kewarganegaraan": kewarganegaraan, "masa_berlaku": masa_berlaku,
+            "asuransi": {"nomor_kartu": nomor_asuransi, "penyedia": jenis_asuransi},
             "foto_ktp": foto_data_uri,
             "compliance": "UU No. 27 Tahun 2022 (UU PDP) & GDPR Art. 9 (Data Pribadi Spesifik)",
             "encrypted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-
         raw_bytes = json.dumps(ktp_data, indent=2, ensure_ascii=False).encode("utf-8")
         clean_nama_part = sanitize_filename(nama.replace(" ", "_"))
         safe_name = f"KTP_{clean_nik}_{clean_nama_part}.json"
         if len(safe_name) > 100:
             safe_name = f"KTP_{clean_nik}.json"
-
         algos = REQUIRED_TRIO if algorithm == "ALL" else (algorithm,)
         group = uuid.uuid4().hex if algorithm == "ALL" else None
         try:
@@ -490,13 +532,11 @@ def create_app(test_config: dict | None = None) -> Flask:
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (session["user_id"], group, safe_name, "id_card", "application/json", algo,
                          env.kdf_iterations, env.salt, env.iv, env.mac, len(raw_bytes),
-                         len(env.ciphertext), env.ciphertext)
-                    )
+                         len(env.ciphertext), env.ciphertext))
         except Exception:
             app.logger.exception("personal data encryption/storage failure")
             flash("Gagal mengenkripsi atau menyimpan data pribadi KTP.", "danger")
             return redirect(redirect_target)
-
         flash(f"Data pribadi KTP ({nama}) berhasil dienkripsi dengan {', '.join(algos)} dan disimpan aman ke vault!", "success")
         return redirect(redirect_target)
 
@@ -507,7 +547,6 @@ def create_app(test_config: dict | None = None) -> Flask:
         password = request.form.get("password", "")
         if not password:
             return jsonify({"success": False, "message": "Password diperlukan untuk mendekripsi."}), 400
-
         try:
             env = Envelope(row["algorithm"], row["kdf_iterations"], bytes(row["salt"]), bytes(row["iv"]),
                            bytes(row["ciphertext"]), bytes(row["mac"]))
@@ -516,47 +555,23 @@ def create_app(test_config: dict | None = None) -> Flask:
                 raise DecryptionError("size mismatch")
         except Exception:
             return jsonify({"success": False, "message": "Password salah atau berkas terkorupsi!"}), 400
-
-        # Check if it is a JSON KTP record
         if row["mime_type"] == "application/json" or row["original_filename"].lower().endswith(".json"):
             try:
                 parsed = json.loads(plaintext.decode("utf-8"))
-                return jsonify({
-                    "success": True,
-                    "is_ktp": parsed.get("record_type") == "ktp_identity_insurance",
-                    "data": parsed,
-                    "filename": row["original_filename"],
-                    "algorithm": row["algorithm"],
-                    "category": row["category"],
-                    "uploaded_at": row["uploaded_at"],
-                })
+                return jsonify({"success": True, "is_ktp": parsed.get("record_type") == "ktp_identity_insurance",
+                                "data": parsed, "filename": row["original_filename"], "algorithm": row["algorithm"],
+                                "category": row["category"], "uploaded_at": row["uploaded_at"]})
             except Exception:
                 pass
-
-        # Check if it is an image
         if row["mime_type"] in ("image/png", "image/jpeg") or row["original_filename"].lower().endswith((".png", ".jpg", ".jpeg")):
             b64 = base64.b64encode(plaintext).decode("ascii")
-            return jsonify({
-                "success": True,
-                "is_image": True,
-                "mime": row["mime_type"],
-                "data_uri": f"data:{row['mime_type']};base64,{b64}",
-                "filename": row["original_filename"],
-                "algorithm": row["algorithm"],
-                "uploaded_at": row["uploaded_at"],
-            })
-
-        # Other types (PDF, Office, etc.)
-        return jsonify({
-            "success": True,
-            "is_other": True,
-            "filename": row["original_filename"],
-            "algorithm": row["algorithm"],
-            "mime": row["mime_type"],
-            "size": len(plaintext),
-            "uploaded_at": row["uploaded_at"],
-            "message": "Berkas berhasil didekripsi utuh di memori."
-        })
+            return jsonify({"success": True, "is_image": True, "mime": row["mime_type"],
+                            "data_uri": f"data:{row['mime_type']};base64,{b64}",
+                            "filename": row["original_filename"], "algorithm": row["algorithm"],
+                            "uploaded_at": row["uploaded_at"]})
+        return jsonify({"success": True, "is_other": True, "filename": row["original_filename"],
+                        "algorithm": row["algorithm"], "mime": row["mime_type"], "size": len(plaintext),
+                        "uploaded_at": row["uploaded_at"], "message": "Berkas berhasil didekripsi utuh di memori."})
 
     @app.route("/decrypt/<int:file_id>", methods=["POST"])
     @login_required
@@ -567,12 +582,11 @@ def create_app(test_config: dict | None = None) -> Flask:
             env = Envelope(row["algorithm"], row["kdf_iterations"], bytes(row["salt"]), bytes(row["iv"]),
                            bytes(row["ciphertext"]), bytes(row["mac"]))
             plaintext = decrypt_bytes(env, password)
-            if len(plaintext) != row["plaintext_size"]:  # defence in depth against metadata tampering
+            if len(plaintext) != row["plaintext_size"]:
                 raise DecryptionError("size mismatch")
-        except Exception:  # DecryptionError or anything unexpected: same generic answer
+        except Exception:
             flash("Password salah atau file terkorupsi!", "danger")
             return redirect(url_for("dashboard"))
-        # Plaintext is streamed from memory; it is never written to disk.
         return send_file(io.BytesIO(plaintext), as_attachment=True, download_name=row["original_filename"],
                          mimetype=row["mime_type"])
 
@@ -606,16 +620,234 @@ def create_app(test_config: dict | None = None) -> Flask:
         rows = get_db().execute(
             "SELECT id, original_filename, category, mime_type, algorithm, plaintext_size, ciphertext_size, uploaded_at, group_id "
             "FROM encrypted_files WHERE user_id = ? AND category = ? ORDER BY id DESC",
-            (session["user_id"], category_key),
-        ).fetchall()
-        return render_template(
-            "category.html", files=rows, category_key=category_key,
-            category_label=CATEGORIES[category_key]
-        )
+            (session["user_id"], category_key)).fetchall()
+        return render_template("category.html", files=rows, category_key=category_key,
+                               category_label=CATEGORIES[category_key])
+
+    # ═══════════════════ ASSIGNMENT 2: DATA SHARING ═══════════════════════
+
+    @app.route("/sharing")
+    @login_required
+    def sharing():
+        db = get_db()
+        uid = session["user_id"]
+        # Ensure current user has RSA keys
+        with db as conn:
+            _ensure_keypair(conn, uid)
+        incoming = db.execute(
+            "SELECT sr.*, u.username AS requester_name FROM share_requests sr "
+            "JOIN users u ON u.id = sr.requester_id WHERE sr.owner_id = ? ORDER BY sr.id DESC",
+            (uid,)).fetchall()
+        outgoing = db.execute(
+            "SELECT sr.*, u.username AS owner_name FROM share_requests sr "
+            "JOIN users u ON u.id = sr.owner_id WHERE sr.requester_id = ? ORDER BY sr.id DESC",
+            (uid,)).fetchall()
+        shared_with_me = db.execute(
+            "SELECT sf.*, u.username AS owner_name FROM shared_files sf "
+            "JOIN users u ON u.id = sf.owner_id WHERE sf.recipient_id = ? ORDER BY sf.id DESC",
+            (uid,)).fetchall()
+        shared_by_me = db.execute(
+            "SELECT sf.*, u.username AS recipient_name FROM shared_files sf "
+            "JOIN users u ON u.id = sf.recipient_id WHERE sf.owner_id = ? ORDER BY sf.id DESC",
+            (uid,)).fetchall()
+        return render_template("sharing.html", incoming=incoming, outgoing=outgoing,
+                               shared_with_me=shared_with_me, shared_by_me=shared_by_me)
+
+    @app.route("/sharing/request", methods=["POST"])
+    @login_required
+    def sharing_request():
+        owner_username = request.form.get("owner_username", "").strip()
+        message = request.form.get("message", "").strip()[:500]
+        if not owner_username:
+            flash("Please enter a username to request access from.", "danger")
+            return redirect(url_for("sharing"))
+        db = get_db()
+        owner = db.execute("SELECT id, username FROM users WHERE username = ?", (owner_username,)).fetchone()
+        if not owner:
+            flash("User not found.", "danger")
+            return redirect(url_for("sharing"))
+        if owner["id"] == session["user_id"]:
+            flash("You cannot request access to your own files.", "danger")
+            return redirect(url_for("sharing"))
+        # Check for existing pending request
+        existing = db.execute(
+            "SELECT 1 FROM share_requests WHERE requester_id = ? AND owner_id = ? AND status = 'pending'",
+            (session["user_id"], owner["id"])).fetchone()
+        if existing:
+            flash("You already have a pending request to this user.", "danger")
+            return redirect(url_for("sharing"))
+        with db as conn:
+            conn.execute("INSERT INTO share_requests (requester_id, owner_id, message) VALUES (?, ?, ?)",
+                         (session["user_id"], owner["id"], message))
+        flash(f"Share request sent to {owner['username']}.", "success")
+        return redirect(url_for("sharing"))
+
+    @app.route("/sharing/respond/<int:request_id>", methods=["POST"])
+    @login_required
+    def sharing_respond(request_id: int):
+        """Reject a share request."""
+        db = get_db()
+        sr = db.execute("SELECT * FROM share_requests WHERE id = ? AND owner_id = ?",
+                        (request_id, session["user_id"])).fetchone()
+        if not sr or sr["status"] != "pending":
+            abort(404)
+        action = request.form.get("action", "")
+        if action == "reject":
+            with db as conn:
+                conn.execute("UPDATE share_requests SET status = 'rejected', responded_at = ? WHERE id = ?",
+                             (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), request_id))
+            flash("Share request rejected.", "success")
+        return redirect(url_for("sharing"))
+
+    @app.route("/sharing/approve/<int:request_id>", methods=["GET", "POST"])
+    @login_required
+    def sharing_approve(request_id: int):
+        """Approve a share request: select a file, enter its password, and share."""
+        db = get_db()
+        sr = db.execute(
+            "SELECT sr.*, u.username AS requester_name FROM share_requests sr "
+            "JOIN users u ON u.id = sr.requester_id WHERE sr.id = ? AND sr.owner_id = ?",
+            (request_id, session["user_id"])).fetchone()
+        if not sr or sr["status"] != "pending":
+            abort(404)
+
+        if request.method == "GET":
+            files = db.execute(
+                "SELECT id, original_filename, category, mime_type, algorithm, plaintext_size, uploaded_at "
+                "FROM encrypted_files WHERE user_id = ? ORDER BY id DESC",
+                (session["user_id"],)).fetchall()
+            return render_template("sharing_approve.html", sr=sr, files=files)
+
+        # POST: approve and share
+        file_id = request.form.get("file_id", type=int)
+        file_password = request.form.get("file_password", "")
+        if not file_id or not file_password:
+            flash("Please select a file and enter its encryption password.", "danger")
+            return redirect(url_for("sharing_approve", request_id=request_id))
+
+        # Verify file belongs to current user
+        file_row = db.execute("SELECT * FROM encrypted_files WHERE id = ? AND user_id = ?",
+                              (file_id, session["user_id"])).fetchone()
+        if not file_row:
+            flash("File not found.", "danger")
+            return redirect(url_for("sharing_approve", request_id=request_id))
+
+        # Decrypt the original file
+        try:
+            env = Envelope(file_row["algorithm"], file_row["kdf_iterations"],
+                           bytes(file_row["salt"]), bytes(file_row["iv"]),
+                           bytes(file_row["ciphertext"]), bytes(file_row["mac"]))
+            plaintext = decrypt_bytes(env, file_password)
+            if len(plaintext) != file_row["plaintext_size"]:
+                raise DecryptionError("size mismatch")
+        except Exception:
+            flash("Wrong file encryption password. Please try again.", "danger")
+            return redirect(url_for("sharing_approve", request_id=request_id))
+
+        # Get requester's public key
+        requester = db.execute("SELECT public_key FROM users WHERE id = ?",
+                               (sr["requester_id"],)).fetchone()
+        if not requester or not requester["public_key"]:
+            flash("The requesting user does not have a public key yet. They need to log in first.", "danger")
+            return redirect(url_for("sharing_approve", request_id=request_id))
+
+        # Generate sharing key, re-encrypt file, encrypt sharing key
+        sharing_key = os.urandom(32)  # AES-256
+        encrypted_content = _sharing_encrypt(sharing_key, plaintext)
+        pub_key = _load_public_key(requester["public_key"])
+        sharing_key_enc = base64.b64encode(_rsa_encrypt(pub_key, sharing_key)).decode("ascii")
+        sharing_key_stored = _encrypt_pii(base64.b64encode(sharing_key).decode("ascii"))
+
+        with db as conn:
+            conn.execute(
+                "INSERT INTO shared_files (share_request_id, owner_id, recipient_id, original_file_id, "
+                "original_filename, mime_type, category, sharing_key_enc, sharing_key_stored, "
+                "encrypted_content, plaintext_size) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (request_id, session["user_id"], sr["requester_id"], file_id,
+                 file_row["original_filename"], file_row["mime_type"], file_row["category"],
+                 sharing_key_enc, sharing_key_stored, encrypted_content, len(plaintext)))
+            conn.execute("UPDATE share_requests SET status = 'approved', responded_at = ? WHERE id = ?",
+                         (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), request_id))
+
+        # Show the encrypted sharing key for external delivery
+        flash("File shared successfully! Copy the encrypted key below and send it to the recipient via email or messaging.", "success")
+        return render_template("sharing_key.html", sharing_key_enc=sharing_key_enc,
+                               requester_name=sr["requester_name"],
+                               filename=file_row["original_filename"])
+
+    @app.route("/sharing/decrypt/<int:shared_file_id>", methods=["POST"])
+    @login_required
+    def sharing_decrypt(shared_file_id: int):
+        """Decrypt a shared file using the externally-received encrypted sharing key."""
+        db = get_db()
+        sf = db.execute("SELECT * FROM shared_files WHERE id = ? AND recipient_id = ?",
+                        (shared_file_id, session["user_id"])).fetchone()
+        if not sf:
+            abort(404)
+
+        encrypted_key_b64 = request.form.get("encrypted_key", "").strip()
+        if not encrypted_key_b64:
+            flash("Please paste the encrypted sharing key you received.", "danger")
+            return redirect(url_for("sharing"))
+
+        try:
+            # Verify the pasted key matches what's stored (prevents tampering)
+            if encrypted_key_b64 != sf["sharing_key_enc"]:
+                raise ValueError("Key mismatch")
+            # Decrypt sharing key with recipient's private key
+            user_row = db.execute("SELECT private_key_enc FROM users WHERE id = ?",
+                                  (session["user_id"],)).fetchone()
+            priv_key = _load_private_key(user_row)
+            sharing_key = _rsa_decrypt(priv_key, base64.b64decode(encrypted_key_b64))
+            # Decrypt the shared file content
+            plaintext = _sharing_decrypt(sharing_key, bytes(sf["encrypted_content"]))
+            if len(plaintext) != sf["plaintext_size"]:
+                raise ValueError("size mismatch")
+        except Exception:
+            flash("Invalid or incorrect sharing key.", "danger")
+            return redirect(url_for("sharing"))
+
+        # Return file as download
+        return send_file(io.BytesIO(plaintext), as_attachment=True,
+                         download_name=sf["original_filename"], mimetype=sf["mime_type"])
+
+    @app.route("/sharing/view/<int:shared_file_id>", methods=["POST"])
+    @login_required
+    def sharing_view(shared_file_id: int):
+        """View a shared file inline (JSON for AJAX) using the encrypted sharing key."""
+        db = get_db()
+        sf = db.execute("SELECT * FROM shared_files WHERE id = ? AND recipient_id = ?",
+                        (shared_file_id, session["user_id"])).fetchone()
+        if not sf:
+            return jsonify({"success": False, "message": "Shared file not found."}), 404
+
+        encrypted_key_b64 = request.form.get("encrypted_key", "").strip()
+        if not encrypted_key_b64:
+            return jsonify({"success": False, "message": "Encrypted sharing key is required."}), 400
+
+        try:
+            if encrypted_key_b64 != sf["sharing_key_enc"]:
+                raise ValueError("Key mismatch")
+            user_row = db.execute("SELECT private_key_enc FROM users WHERE id = ?",
+                                  (session["user_id"],)).fetchone()
+            priv_key = _load_private_key(user_row)
+            sharing_key = _rsa_decrypt(priv_key, base64.b64decode(encrypted_key_b64))
+            plaintext = _sharing_decrypt(sharing_key, bytes(sf["encrypted_content"]))
+            if len(plaintext) != sf["plaintext_size"]:
+                raise ValueError("size mismatch")
+        except Exception:
+            return jsonify({"success": False, "message": "Invalid or incorrect sharing key."}), 400
+
+        return jsonify({"success": True, "filename": sf["original_filename"],
+                        "mime": sf["mime_type"], "size": len(plaintext),
+                        "message": "File decrypted successfully in memory."})
+
+    # ═══════════════════ ASSIGNMENT 3: DIGITAL SIGNATURE ═══════════════════
+    register_signature_routes(app, get_db, login_required, owned_file_or_404,
+                              _load_private_key, _rsa_decrypt, _sharing_decrypt)
 
     return app
 
 
 if __name__ == "__main__":
-    # Debug mode is intentionally OFF. Use a real WSGI server (gunicorn/waitress) behind HTTPS in production.
     create_app().run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "5000")), debug=False)
