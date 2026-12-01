@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Tanda Tangani PDF · Health Vault{% endblock %}
+{% block content %}
+<div class="row justify-content-center"><div class="col-lg-7"><section class="card p-4">
+  <div class="eyebrow">Tanda tangani PDF</div>
+  <h1 class="h5 fw-bold mb-3" style="overflow-wrap:anywhere">{{ file.original_filename }}</h1>
+  <form method="POST" action="{{ url_for('signature_sign', file_id=file.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="form-label" for="file_password">Password enkripsi berkas</label>
+    <input class="form-control mb-3" type="password" id="file_password" name="file_password" required>
+    {% if not key %}<div class="alert alert-light border small">Anda belum punya key pair. Key pair akan dibuat otomatis dengan passphrase di bawah.</div>{% endif %}
+    <label class="form-label" for="passphrase">Passphrase tanda tangan{% if not key %} (baru){% endif %}</label>
+    <input class="form-control mb-3" type="password" id="passphrase" name="passphrase" minlength="8" maxlength="256" required>
+    {% if not key %}<label class="form-label" for="confirm">Ulangi passphrase</label>
+    <input class="form-control mb-3" type="password" id="confirm" name="confirm" minlength="8" maxlength="256" required>{% endif %}
+    <label class="form-label" for="reason">Alasan (opsional)</label>
+    <input class="form-control mb-4" type="text" id="reason" name="reason" maxlength="200" placeholder="Saya menyetujui isi dokumen ini">
+    <div class="d-flex gap-2">
+      <button class="btn btn-primary-hv flex-grow-1" type="submit"><i class="bi bi-pen me-2"></i>Tanda tangani</button>
+      <a class="btn btn-outline-hv" href="{{ url_for('signature_hub') }}">Batal</a>
+    </div>
+  </form>
+</section></div></div>
+{% endblock %}

@@ -1,0 +1,484 @@
+{% extends "base.html" %}
+{% block title %}My Health Vault · Health Vault{% endblock %}
+{% block content %}
+<section class="mb-4 mb-lg-5">
+  <div class="row align-items-end g-3">
+    <div class="col-lg-8">
+      <div class="eyebrow mb-2">Your personal space</div>
+      <h1 class="display-6 fw-bold mb-2">
+        Your health files.
+        <span style="color:var(--hv-teal)">Your control.</span>
+      </h1>
+      <p class="text-muted mb-0" style="max-width:690px">
+        A private place to organize identity records, medical documents,
+        personal health logs, and health videos. Upload, encrypt, and retrieve
+        your files when you need them.
+      </p>
+    </div>
+    <div class="col-lg-4 text-lg-end">
+      <span class="badge rounded-pill px-3 py-2"
+            style="background:#e4f5f1;color:#167d78">
+        <i class="bi bi-lock-fill me-1"></i>
+        Personal storage · Encrypted files
+      </span>
+    </div>
+  </div>
+</section>
+
+<section class="row g-3 mb-4 mb-lg-5" aria-label="Vault categories">
+  <div class="col-md-4">
+    <a href="{{ url_for('category_view', category_key='id_card') }}"
+       class="text-decoration-none text-reset">
+      <div class="card p-3 p-lg-4 h-100 border-2" style="border-color:#bce5df!important">
+        <div class="d-flex align-items-center gap-3">
+          <div class="section-icon">
+            <i class="bi bi-person-vcard"></i>
+          </div>
+          <div>
+            <div class="d-flex align-items-center gap-2">
+              <h2 class="h6 fw-bold mb-1">Identity &amp; Insurance</h2>
+              <span class="badge bg-teal-subtle text-teal" style="background:#e4f5f1;color:#167d78;font-size:0.68rem">UU PDP</span>
+            </div>
+            <p class="small text-muted mb-0">
+              Formulir data pribadi KTP &amp; kartu asuransi
+            </p>
+          </div>
+        </div>
+      </div>
+    </a>
+  </div>
+
+  <div class="col-md-4">
+    <a href="{{ url_for('category_view', category_key='document') }}"
+       class="text-decoration-none text-reset">
+      <div class="card p-3 p-lg-4 h-100">
+        <div class="d-flex align-items-center gap-3">
+          <div class="section-icon">
+            <i class="bi bi-file-medical"></i>
+          </div>
+          <div>
+            <h2 class="h6 fw-bold mb-1">
+              Medical Documents &amp; Personal Health Logs
+            </h2>
+            <p class="small text-muted mb-0">
+              Reports, prescriptions, results, and logs
+            </p>
+          </div>
+        </div>
+      </div>
+    </a>
+  </div>
+
+  <div class="col-md-4">
+    <a href="{{ url_for('category_view', category_key='video') }}"
+       class="text-decoration-none text-reset">
+      <div class="card p-3 p-lg-4 h-100">
+        <div class="d-flex align-items-center gap-3">
+          <div class="section-icon">
+            <i class="bi bi-camera-video"></i>
+          </div>
+          <div>
+            <h2 class="h6 fw-bold mb-1">Health Videos</h2>
+            <p class="small text-muted mb-0">
+              Personal health-related videos
+            </p>
+          </div>
+        </div>
+      </div>
+    </a>
+  </div>
+</section>
+
+<div class="row g-4 align-items-stretch">
+  <div class="col-xl-5">
+    <section id="upload" class="card p-4 p-lg-4 h-100">
+      <div class="card-header-clean">
+        <div class="section-icon">
+          <i class="bi bi-shield-lock"></i>
+        </div>
+        <div>
+          <h2 class="h5 fw-bold mb-1">Tambah ke Vault</h2>
+          <p class="small text-muted mb-0">
+            Enkripsi data pribadi atau berkas Anda sebelum disimpan.
+          </p>
+        </div>
+      </div>
+
+      <!-- Category Selector -->
+      <div class="mb-3">
+        <label for="file_type" class="form-label">Kategori Vault</label>
+        <select id="file_type" name="file_type" class="form-select" onchange="onCategoryChanged(this.value)">
+          {% for key, label in CATEGORIES.items() %}
+            <option value="{{ key }}" {% if key == 'id_card' %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <!-- Mode Selector Pills (for id_card category) -->
+      <div id="idCardModePills" class="mb-3">
+        <div class="btn-group w-100" role="group">
+          <button type="button" id="btnModeKtpForm" class="btn btn-sm btn-outline-hv active" onclick="switchIdCardMode('form')">
+            <i class="bi bi-pencil-square me-1"></i>Formulir Data KTP
+          </button>
+          <button type="button" id="btnModeKtpUpload" class="btn btn-sm btn-outline-hv" onclick="switchIdCardMode('upload')">
+            <i class="bi bi-file-earmark-arrow-up me-1"></i>Unggah Scan File
+          </button>
+        </div>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- 1. KTP & INSURANCE PERSONAL DATA FORM          -->
+      <!-- ============================================== -->
+      <div id="ktpPersonalDataFormWrap">
+        <div class="alert alert-light border small py-2 px-3 mb-3 text-muted" style="border-radius:10px;background:#f9fdfc">
+          <i class="bi bi-info-circle-fill me-1 text-teal" style="color:var(--hv-teal)"></i>
+          Data di bawah mencakup atribut KTP dan asuransi. Sesuai UU PDP, seluruh data akan dienkripsi dengan aman.
+        </div>
+
+        <form method="POST" action="{{ url_for('save_personal_data') }}" enctype="multipart/form-data" class="needs-validation">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="return_to" value="dashboard">
+
+          <div class="row g-2 mb-2">
+            <div class="col-12">
+              <label for="dash_nik" class="form-label mb-1">NIK (16 Digit) <span class="text-danger">*</span></label>
+              <input type="text" id="dash_nik" name="nik" class="form-control form-control-sm"
+                     placeholder="Contoh: 3578012304950001" pattern="[0-9]{8,20}" maxlength="20" required>
+            </div>
+            <div class="col-12">
+              <label for="dash_nama" class="form-label mb-1">Nama Lengkap <span class="text-danger">*</span></label>
+              <input type="text" id="dash_nama" name="nama_lengkap" class="form-control form-control-sm"
+                     placeholder="Sesuai KTP" required>
+            </div>
+            <div class="col-6">
+              <label for="dash_tempat_lahir" class="form-label mb-1">Tempat Lahir</label>
+              <input type="text" id="dash_tempat_lahir" name="tempat_lahir" class="form-control form-control-sm"
+                     placeholder="Surabaya" required>
+            </div>
+            <div class="col-6">
+              <label for="dash_tanggal_lahir" class="form-label mb-1">Tanggal Lahir</label>
+              <input type="date" id="dash_tanggal_lahir" name="tanggal_lahir" class="form-control form-control-sm" required>
+            </div>
+            <div class="col-6">
+              <label for="dash_jenis_kelamin" class="form-label mb-1">Jenis Kelamin</label>
+              <select id="dash_jenis_kelamin" name="jenis_kelamin" class="form-select form-select-sm" required>
+                <option value="LAKI-LAKI">LAKI-LAKI</option>
+                <option value="PEREMPUAN">PEREMPUAN</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label for="dash_golongan_darah" class="form-label mb-1">Gol. Darah</label>
+              <select id="dash_golongan_darah" name="golongan_darah" class="form-select form-select-sm">
+                <option value="-">-</option>
+                <option value="A">A</option>
+                <option value="B">B</option>
+                <option value="AB">AB</option>
+                <option value="O">O</option>
+              </select>
+            </div>
+            <div class="col-8">
+              <label for="dash_alamat" class="form-label mb-1">Alamat</label>
+              <input type="text" id="dash_alamat" name="alamat" class="form-control form-control-sm"
+                     placeholder="Nama jalan / nomor" required>
+            </div>
+            <div class="col-4">
+              <label for="dash_rt_rw" class="form-label mb-1">RT/RW</label>
+              <input type="text" id="dash_rt_rw" name="rt_rw" class="form-control form-control-sm"
+                     placeholder="001/002">
+            </div>
+            <div class="col-6">
+              <label for="dash_kel_desa" class="form-label mb-1">Kel/Desa</label>
+              <input type="text" id="dash_kel_desa" name="kel_desa" class="form-control form-control-sm"
+                     placeholder="Keputih">
+            </div>
+            <div class="col-6">
+              <label for="dash_kecamatan" class="form-label mb-1">Kecamatan</label>
+              <input type="text" id="dash_kecamatan" name="kecamatan" class="form-control form-control-sm"
+                     placeholder="Sukolilo">
+            </div>
+            <div class="col-6">
+              <label for="dash_kabupaten_kota" class="form-label mb-1">Kota/Kabupaten</label>
+              <input type="text" id="dash_kabupaten_kota" name="kabupaten_kota" class="form-control form-control-sm"
+                     placeholder="Surabaya">
+            </div>
+            <div class="col-6">
+              <label for="dash_provinsi" class="form-label mb-1">Provinsi</label>
+              <input type="text" id="dash_provinsi" name="provinsi" class="form-control form-control-sm"
+                     placeholder="Jawa Timur">
+            </div>
+            <div class="col-6">
+              <label for="dash_agama" class="form-label mb-1">Agama</label>
+              <select id="dash_agama" name="agama" class="form-select form-select-sm" required>
+                <option value="ISLAM">ISLAM</option>
+                <option value="KRISTEN">KRISTEN</option>
+                <option value="KATOLIK">KATOLIK</option>
+                <option value="HINDU">HINDU</option>
+                <option value="BUDDHA">BUDDHA</option>
+                <option value="KHONGHUCU">KHONGHUCU</option>
+                <option value="LAINNYA">LAINNYA</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label for="dash_status_perkawinan" class="form-label mb-1">Status Perkawinan</label>
+              <select id="dash_status_perkawinan" name="status_perkawinan" class="form-select form-select-sm" required>
+                <option value="BELUM KAWIN">BELUM KAWIN</option>
+                <option value="KAWIN">KAWIN</option>
+                <option value="CERAI HIDUP">CERAI HIDUP</option>
+                <option value="CERAI MATI">CERAI MATI</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label for="dash_pekerjaan" class="form-label mb-1">Pekerjaan</label>
+              <input type="text" id="dash_pekerjaan" name="pekerjaan" class="form-control form-control-sm"
+                     placeholder="Karyawan / Mahasiswa">
+            </div>
+            <div class="col-6">
+              <label for="dash_kewarganegaraan" class="form-label mb-1">Kewarganegaraan</label>
+              <select id="dash_kewarganegaraan" name="kewarganegaraan" class="form-select form-select-sm">
+                <option value="WNI" selected>WNI</option>
+                <option value="WNA">WNA</option>
+              </select>
+            </div>
+            <div class="col-6">
+              <label for="dash_nomor_asuransi" class="form-label mb-1">No. Asuransi / BPJS</label>
+              <input type="text" id="dash_nomor_asuransi" name="nomor_asuransi" class="form-control form-control-sm"
+                     placeholder="0001234567890">
+            </div>
+            <div class="col-6">
+              <label for="dash_jenis_asuransi" class="form-label mb-1">Penyedia Asuransi</label>
+              <input type="text" id="dash_jenis_asuransi" name="jenis_asuransi" class="form-control form-control-sm"
+                     placeholder="BPJS Kesehatan">
+            </div>
+            <div class="col-12">
+              <label for="dash_foto_ktp" class="form-label mb-1">Foto/Scan KTP (Opsional)</label>
+              <input type="file" id="dash_foto_ktp" name="foto_ktp" class="form-control form-control-sm" accept=".png,.jpg,.jpeg">
+            </div>
+          </div>
+
+          <div class="mb-2">
+            <label for="dash_ktp_algo" class="form-label mb-1">Algoritma Enkripsi</label>
+            <select id="dash_ktp_algo" name="algorithm" class="form-select form-select-sm" required>
+              <option value="AES-GCM" selected>AES-256-GCM · Terotentikasi &amp; Paling Aman</option>
+              <option value="DES-CBC">DES-CBC · Demonstrasi Legacy</option>
+              <option value="RC4">RC4 · Stream Cipher Legacy</option>
+              <option value="ALL">Semua Tiga Algoritma (AES, DES, RC4) · 3 Salinan</option>
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label for="dash_ktp_password" class="form-label mb-1">Password Enkripsi Data Pribadi</label>
+            <div class="input-group input-group-sm">
+              <input type="password" id="dash_ktp_password" name="password" class="form-control"
+                     placeholder="Minimal 8 karakter" required minlength="8" autocomplete="new-password">
+              <button type="button" class="btn btn-outline-secondary" onclick="togglePasswordVisibility('dash_ktp_password')">
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary-hv w-100 py-2">
+            <i class="bi bi-shield-lock-fill me-2"></i>
+            Enkripsi &amp; Simpan Data KTP
+          </button>
+        </form>
+      </div>
+
+      <!-- ============================================== -->
+      <!-- 2. STANDARD FILE UPLOAD FORM                   -->
+      <!-- ============================================== -->
+      <div id="standardFileUploadWrap" class="d-none">
+        <form method="POST" enctype="multipart/form-data" class="needs-validation">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <!-- Hidden category input synced with select -->
+          <input type="hidden" id="standard_file_type_input" name="file_type" value="id_card">
+
+          <div class="mb-3">
+            <label for="file" class="form-label">Pilih Berkas</label>
+            <input id="file" type="file" name="file" class="form-control" accept=".png,.jpg,.jpeg" required>
+            <div id="file-help" class="form-text text-muted">
+              Choose an identity or insurance image (PNG or JPEG).
+            </div>
+          </div>
+
+          <div class="mb-3">
+            <label for="algorithm" class="form-label">Encryption algorithm</label>
+            <select id="algorithm" name="algorithm" class="form-select" required>
+              <option value="AES-GCM">AES-256-GCM · Authenticated</option>
+              <option value="DES-CBC">DES-CBC · Legacy demonstration</option>
+              <option value="RC4">RC4 · Legacy demonstration</option>
+              <option value="ALL">All three algorithms · 3 copies</option>
+            </select>
+            <div class="form-text text-muted">
+              AES-GCM is recommended for this educational app.
+              DES and RC4 are obsolete and are included for coursework comparison.
+            </div>
+          </div>
+
+          <div class="mb-4">
+            <label for="password" class="form-label">File encryption password</label>
+            <div class="input-group">
+              <input id="password" type="password" name="password" class="form-control"
+                     placeholder="At least 8 characters" required minlength="8" autocomplete="new-password">
+              <button type="button" class="btn btn-outline-secondary" onclick="togglePasswordVisibility('password')">
+                <i class="bi bi-eye"></i>
+              </button>
+            </div>
+            <div class="form-text text-muted">
+              Keep this password safe; you will need it to retrieve the file.
+            </div>
+          </div>
+
+          <button type="submit" class="btn btn-primary-hv w-100">
+            <i class="bi bi-shield-lock me-2"></i>
+            Encrypt &amp; save file
+          </button>
+        </form>
+      </div>
+
+    </section>
+  </div>
+
+  <div class="col-xl-7">
+    <section class="card p-4 p-lg-4 h-100">
+      <div class="card-header-clean">
+        <div class="section-icon">
+          <i class="bi bi-folder2-open"></i>
+        </div>
+        <div>
+          <h2 class="h5 fw-bold mb-1">My Health Files</h2>
+          <p class="small text-muted mb-0">
+            Only your own stored files and encrypted personal data are shown here.
+          </p>
+        </div>
+      </div>
+
+      <div class="table-responsive">
+        <table class="table align-middle">
+          <thead>
+            <tr>
+              <th>File / Data</th>
+              <th>Category &amp; date</th>
+              <th>Algorithm</th>
+              <th>Size</th>
+              <th class="text-end">Actions</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {% for f in files %}
+              <tr>
+                <td>
+                  <div class="d-flex align-items-center gap-2">
+                    {% if f.mime_type == 'application/json' or f.original_filename.startswith('KTP_') %}
+                      <span class="badge rounded-pill px-2 py-1" style="background:#e4f5f1;color:#167d78">
+                        <i class="bi bi-person-vcard me-1"></i>Data KTP
+                      </span>
+                    {% elif f.category == 'id_card' %}
+                      <span class="badge rounded-pill px-2 py-1 bg-light text-secondary border">
+                        <i class="bi bi-image me-1"></i>Scan ID
+                      </span>
+                    {% endif %}
+                    <div class="file-name" title="{{ f.original_filename }}">
+                      {{ f.original_filename }}
+                    </div>
+                  </div>
+                  <div class="small text-muted mt-1">Encrypted at rest (Ciphertext BLOB)</div>
+                </td>
+
+                <td>
+                  <span class="small fw-semibold">
+                    {{ CATEGORIES.get(f.category, f.category) }}
+                  </span>
+                  <div class="small text-muted mt-1">
+                    {{ f.uploaded_at }}
+                  </div>
+                </td>
+
+                <td>
+                  <span class="algorithm-badge">{{ f.algorithm }}</span>
+                </td>
+
+                <td>
+                  <span class="small">{{ f.plaintext_size|filesizeformat }}</span>
+                  <div class="small text-muted">
+                    {{ f.ciphertext_size|filesizeformat }} encrypted
+                  </div>
+                </td>
+
+                <td class="text-end" style="min-width:185px">
+                  <div class="d-flex gap-1 justify-content-end mb-2">
+                    <!-- Preview / Decrypt View Button -->
+                    <button type="button" class="btn btn-sm btn-primary-hv btn-decrypt-view"
+                            title="Dekripsi &amp; Tinjau"
+                            data-file-id="{{ f.id }}"
+                            data-file-name="{{ f.original_filename }}"
+                            data-file-algo="{{ f.algorithm }}">
+                      <i class="bi bi-eye me-1"></i>Lihat
+                    </button>
+
+                    <!-- Download Form -->
+                    <form action="/decrypt/{{ f.id }}"
+                          method="POST"
+                          class="d-inline-flex gap-1">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <input type="password"
+                             name="password"
+                             placeholder="Password"
+                             aria-label="Password to download {{ f.original_filename }}"
+                             class="form-control form-control-sm"
+                             style="min-width:90px;max-width:115px"
+                             required>
+                      <button type="submit"
+                              class="btn btn-sm btn-outline-hv"
+                              title="Decrypt and download"
+                              aria-label="Decrypt and download {{ f.original_filename }}">
+                        <i class="bi bi-download"></i>
+                      </button>
+                    </form>
+                  </div>
+
+                  {% if f.mime_type == 'application/pdf' %}
+                  <div class="d-flex gap-1 justify-content-end mb-2">
+                    <a class="btn btn-sm btn-outline-hv" href="{{ url_for('signature_sign', file_id=f.id) }}"><i class="bi bi-pen me-1"></i>Sign</a>
+                    <a class="btn btn-sm btn-outline-hv" href="{{ url_for('signature_verify_file', file_id=f.id) }}"><i class="bi bi-patch-check me-1"></i>Verify</a>
+                  </div>
+                  {% endif %}
+
+                  <!-- Delete Form -->
+                  <form action="/files/{{ f.id }}/delete"
+                        method="POST"
+                        class="text-end"
+                        onsubmit="return confirm('Delete this file from your vault? This cannot be undone.')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit"
+                            class="btn btn-sm btn-outline-danger"
+                            aria-label="Delete {{ f.original_filename }}">
+                      <i class="bi bi-trash3 me-1"></i>
+                      Delete
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="5">
+                  <div class="empty-state">
+                    <span class="empty-icon">
+                      <i class="bi bi-folder-plus"></i>
+                    </span>
+                    <h3 class="h6 fw-bold">Your vault is ready</h3>
+                    <p class="small mb-0">
+                      Files and personal data you securely store will appear here.
+                    </p>
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+{% endblock %}

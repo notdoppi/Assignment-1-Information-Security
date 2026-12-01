@@ -1,0 +1,36 @@
+{
+  "python": "3.13.7",
+  "python_impl": "CPython",
+  "cryptography": "50.0.2",
+  "openssl": "OpenSSL 4.0.3 29 Sep 2026",
+  "os": "Windows-11-10.0.26200-SP0",
+  "machine": "AMD64",
+  "processor": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+  "logical_cpus": 24,
+  "cpu_reports_aes_instructions": null,
+  "perf_counter_resolution_s": 1e-07,
+  "perf_counter_monotonic": true,
+  "started_utc": "2026-11-09T10:13:22Z",
+  "trials": 30,
+  "warmup": 3,
+  "seed": 1234,
+  "algorithms": [
+    "AES-GCM",
+    "DES-CBC",
+    "RC4"
+  ],
+  "files": {
+    "document_synthetic.pdf": 559953,
+    "image_synthetic.png": 2457390,
+    "random_10MiB.bin": 10485760,
+    "random_1KiB.bin": 1024,
+    "random_1MiB.bin": 1048576,
+    "random_50MiB.bin": 52428800,
+    "random_64KiB.bin": 65536,
+    "text_1MiB.txt": 1048576
+  },
+  "fixtures_manifest_sha256": "f9b4bbecd247a104c6f30fe1629f1d139fe4ff39616512d4d0fb5822be1e8cbc",
+  "timed_region": "cipher setup + update + finalize (+PKCS7 pad/unpad); excludes IV generation, file I/O, KDF, verification",
+  "app_download_trials": 10,
+  "finished_utc": "2026-11-09T10:15:56Z"
+}

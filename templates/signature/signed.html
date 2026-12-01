@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}PDF Ditandatangani · Health Vault{% endblock %}
+{% block content %}
+<div class="row justify-content-center"><div class="col-lg-7"><section class="card p-4">
+  <div class="alert alert-success"><i class="bi bi-check-circle-fill me-2"></i>PDF berhasil ditandatangani dan disimpan terenkripsi sebagai <strong>{{ filename }}</strong>.</div>
+  <p class="small text-muted">Berkas asli tetap ada. Versi bertanda tangan memakai password enkripsi yang sama.</p>
+  <form method="POST" action="{{ url_for('decrypt_file', file_id=file_id) }}" class="mb-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="input-group">
+      <input class="form-control" type="password" name="password" placeholder="Password enkripsi berkas" required aria-label="Password enkripsi berkas">
+      <button class="btn btn-primary-hv" type="submit"><i class="bi bi-download me-1"></i>Unduh PDF bertanda tangan</button>
+    </div>
+  </form>
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-hv" href="{{ url_for('signature_verify_file', file_id=file_id) }}">Verifikasi</a>
+    <a class="btn btn-outline-hv" href="{{ url_for('signature_certificate') }}">Unduh sertifikat saya</a>
+    <a class="btn btn-outline-hv" href="{{ url_for('signature_hub') }}">Kembali</a>
+  </div>
+</section></div></div>
+{% endblock %}

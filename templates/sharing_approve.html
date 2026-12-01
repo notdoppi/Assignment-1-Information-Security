@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Approve Share Request · Health Vault{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <section class="card p-4">
+      <div class="card-header-clean">
+        <div class="section-icon"><i class="bi bi-shield-check"></i></div>
+        <div>
+          <div class="eyebrow">Approve Request</div>
+          <h2 class="h5 fw-bold mb-0">Share a file with <span style="color:var(--hv-teal)">{{ sr.requester_name }}</span></h2>
+        </div>
+      </div>
+
+      {% if sr.message %}
+      <div class="p-3 rounded-3 mb-4 small" style="background:#f2f9f7;color:#55747a">
+        <i class="bi bi-chat-text me-2" style="color:var(--hv-teal)"></i><strong>Their message:</strong> {{ sr.message }}
+      </div>
+      {% endif %}
+
+      <form method="POST" action="/sharing/approve/{{ sr.id }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <!-- File Selection -->
+        <div class="mb-4">
+          <label class="form-label"><i class="bi bi-file-earmark me-1 text-muted"></i>Select a file to share</label>
+          {% if files %}
+          <div style="max-height:300px;overflow-y:auto;border:1px solid var(--hv-line);border-radius:11px;padding:.5rem">
+            {% for f in files %}
+            <div class="form-check p-2 rounded-2 {% if not loop.first %}border-top{% endif %}">
+              <input class="form-check-input" type="radio" name="file_id" id="file{{ f.id }}" value="{{ f.id }}" {% if loop.first %}checked{% endif %} required>
+              <label class="form-check-label d-flex justify-content-between align-items-center w-100 ms-1" for="file{{ f.id }}">
+                <span>
+                  <span class="fw-bold">{{ f.original_filename }}</span>
+                  <span class="algorithm-badge ms-2">{{ f.algorithm }}</span>
+                </span>
+                <span class="small text-muted">{{ f.category }} · {{ (f.plaintext_size / 1024)|round(1) }} KB</span>
+              </label>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}
+          <div class="empty-state"><p>You have no files to share.</p></div>
+          {% endif %}
+        </div>
+
+        <!-- File Password -->
+        <div class="mb-4">
+          <label for="file_password" class="form-label"><i class="bi bi-key me-1 text-muted"></i>File encryption password</label>
+          <div class="input-group">
+            <input id="file_password" type="password" name="file_password" class="form-control" placeholder="Enter the password used to encrypt this file" required style="border-radius:11px 0 0 11px">
+            <button type="button" class="btn btn-outline-secondary" onclick="const i=document.getElementById('file_password');i.type=i.type==='password'?'text':'password'" tabindex="-1" style="border-radius:0 11px 11px 0;border-color:#d4e3e0"><i class="bi bi-eye"></i></button>
+          </div>
+          <div class="form-text small">The file will be decrypted and re-encrypted with a new sharing key.</div>
+        </div>
+
+        <div class="p-3 rounded-3 mb-4 small" style="background:#fff8f0;color:#8b6b2d">
+          <i class="bi bi-exclamation-triangle me-2"></i><strong>Important:</strong> After approval, you'll receive an encrypted sharing key to send to <strong>{{ sr.requester_name }}</strong> via email or messaging (outside this app). The key is protected with RSA encryption — only the recipient can decrypt it.
+        </div>
+
+        <div class="d-flex gap-2">
+          <button type="submit" class="btn btn-primary-hv flex-grow-1" {% if not files %}disabled{% endif %}><i class="bi bi-check-lg me-2"></i>Approve &amp; Generate Sharing Key</button>
+          <a href="/sharing" class="btn btn-outline-hv">Cancel</a>
+        </div>
+      </form>
+    </section>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,137 @@
+{
+  "bit_flip_in_ciphertext_block_2": {
+    "AES-GCM": {
+      "plaintext_returned": false,
+      "result": "decryption rejected (authentication/padding failure)"
+    },
+    "DES-CBC": {
+      "corrupted_blocks": [
+        2
+      ],
+      "plaintext_returned": true,
+      "result": "decrypted with errors",
+      "wrong_bits_per_plaintext_block": [
+        0,
+        0,
+        33,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "RC4": {
+      "corrupted_blocks": [
+        2
+      ],
+      "plaintext_returned": true,
+      "result": "decrypted with errors",
+      "wrong_bits_per_plaintext_block": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    }
+  },
+  "ciphertext_size_by_plaintext_length": {
+    "AES-GCM": {
+      "0": 16,
+      "1": 17,
+      "1000": 1016,
+      "15": 31,
+      "16": 32,
+      "17": 33,
+      "31": 47,
+      "32": 48
+    },
+    "DES-CBC": {
+      "0": 8,
+      "1": 8,
+      "1000": 1008,
+      "15": 16,
+      "16": 24,
+      "17": 24,
+      "31": 32,
+      "32": 40
+    },
+    "RC4": {
+      "0": 0,
+      "1": 1,
+      "1000": 1000,
+      "15": 15,
+      "16": 16,
+      "17": 17,
+      "31": 31,
+      "32": 32
+    }
+  },
+  "note": "Fixed LAB key/IV for reproducibility only.",
+  "note_fresh_iv": "Values of bit_difference_fraction here use os.urandom and vary slightly between runs (about 0.5).",
+  "pairwise_bit_difference_fraction": {
+    "AES-GCM vs DES-CBC": 0.4981,
+    "AES-GCM vs RC4": 0.5022,
+    "DES-CBC vs RC4": 0.5024
+  },
+  "pairwise_first_block_identical": {
+    "AES-GCM vs DES-CBC": false,
+    "AES-GCM vs RC4": false,
+    "DES-CBC vs RC4": false
+  },
+  "plaintext_bytes": 4096,
+  "plaintext_sha256": "a0651f6bd4b6525842bdfe1da7c1b2a12127d6d82ae77470cf4cd12c856cd547",
+  "repeated_block_plaintext_duplicate_ciphertext_blocks_of_8": {
+    "AES-ECB (demonstration only, NOT used)": 7,
+    "AES-GCM": 0,
+    "DES-CBC": 0,
+    "RC4": 0
+  },
+  "same_key_fresh_random_iv_twice": {
+    "AES-GCM": {
+      "bit_difference_fraction": 0.5052,
+      "identical": false
+    },
+    "DES-CBC": {
+      "bit_difference_fraction": 0.5016,
+      "identical": false
+    },
+    "RC4": {
+      "bit_difference_fraction": 0.0,
+      "identical": true
+    }
+  },
+  "same_key_iv_plaintext": {
+    "AES-GCM": {
+      "ciphertext_bytes": 4112,
+      "first_16_bytes_hex": "996e64779b51addfc5b35e80fbcdb986",
+      "overhead_bytes": 16,
+      "sha256": "e128b4bd54b5cbf9c35932128cd7251592936a4d2dc0f1643ca31d7368ee1e88"
+    },
+    "DES-CBC": {
+      "ciphertext_bytes": 4104,
+      "first_16_bytes_hex": "c0620a4d53f60c80f696ec12685f6490",
+      "overhead_bytes": 8,
+      "sha256": "9314699dcc9f8265190873600f91f7bfe4f783ebbe4f3b4e3827f81c960dc9b5"
+    },
+    "RC4": {
+      "ciphertext_bytes": 4096,
+      "first_16_bytes_hex": "c2b88aeffcf3c1822fc9711065695785",
+      "overhead_bytes": 0,
+      "sha256": "d259dbb11652a148edc81626290a54610c3f0efa95eb428c236992f131da0677"
+    }
+  },
+  "same_key_same_iv_twice_identical": {
+    "AES-GCM": true,
+    "DES-CBC": true,
+    "RC4": true
+  }
+}
